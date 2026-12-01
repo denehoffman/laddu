@@ -1374,6 +1374,117 @@ impl Expr {
         })
     }
 
+    /// Return a vector with one component replaced by a scalar expression.
+    ///
+    /// # Errors
+    /// Returns an error for incompatible shapes or an index outside the vector.
+    pub fn with_component(
+        &self,
+        index: usize,
+        value: impl Into<Self>,
+    ) -> Result<Self, ExprShapeError> {
+        let len = crate::linear_algebra::vector_len(self, "with_component")?;
+        check_replacement_index(index, len, "with_component")?;
+        let value = value.into();
+        value.expect_shape("with_component", ExprShape::Scalar)?;
+        let result = vector((0..len).map(|i| {
+            if i == index {
+                value.clone()
+            } else if let DagNodeKind::Vector { elements } = &self.node.kind {
+                elements[i].clone()
+            } else {
+                self.component(i)
+            }
+        }));
+        Ok(self.copy_annotations_to(result))
+    }
+
+    /// Return a matrix with one entry replaced by a scalar expression.
+    ///
+    /// # Errors
+    /// Returns an error for incompatible shapes or an index outside the matrix.
+    pub fn with_element(
+        &self,
+        row: usize,
+        col: usize,
+        value: impl Into<Self>,
+    ) -> Result<Self, ExprShapeError> {
+        let (rows, cols) = crate::linear_algebra::matrix_dims(self, "with_element")?;
+        check_replacement_index(row, rows, "with_element")?;
+        check_replacement_index(col, cols, "with_element")?;
+        let value = value.into();
+        value.expect_shape("with_element", ExprShape::Scalar)?;
+        self.replace_matrix_entries(rows, cols, |i, j| {
+            (i == row && j == col).then(|| value.clone())
+        })
+    }
+
+    /// Return a matrix with one row replaced by a vector of matching length.
+    ///
+    /// # Errors
+    /// Returns an error for incompatible shapes or a row outside the matrix.
+    pub fn with_row(&self, row: usize, value: &Self) -> Result<Self, ExprShapeError> {
+        let (rows, cols) = crate::linear_algebra::matrix_dims(self, "with_row")?;
+        check_replacement_index(row, rows, "with_row")?;
+        value.expect_shape("with_row", ExprShape::Vector { len: cols })?;
+        self.replace_matrix_entries(rows, cols, |i, j| (i == row).then(|| value.vector_entry(j)))
+    }
+
+    /// Return a matrix with one column replaced by a vector of matching length.
+    ///
+    /// # Errors
+    /// Returns an error for incompatible shapes or a column outside the matrix.
+    pub fn with_col(&self, col: usize, value: &Self) -> Result<Self, ExprShapeError> {
+        let (rows, cols) = crate::linear_algebra::matrix_dims(self, "with_col")?;
+        check_replacement_index(col, cols, "with_col")?;
+        value.expect_shape("with_col", ExprShape::Vector { len: rows })?;
+        self.replace_matrix_entries(rows, cols, |i, j| (j == col).then(|| value.vector_entry(i)))
+    }
+
+    fn vector_entry(&self, index: usize) -> Self {
+        // A replacement vector's annotations must still apply to its selected components.
+        match &self.node.kind {
+            DagNodeKind::Vector { elements }
+                if self.node.metadata.name.is_none() && self.node.metadata.tags.is_empty() =>
+            {
+                elements[index].clone()
+            }
+            _ => self.component(index),
+        }
+    }
+
+    fn replace_matrix_entries(
+        &self,
+        rows: usize,
+        cols: usize,
+        replacer: impl Fn(usize, usize) -> Option<Self>,
+    ) -> Result<Self, ExprShapeError> {
+        let len = rows.checked_mul(cols).ok_or_else(|| {
+            ExprShapeError::new("matrix replacement", "row/column product overflowed")
+        })?;
+        let elements = (0..len)
+            .map(|index| {
+                let (i, j) = (index / cols, index % cols);
+                replacer(i, j).unwrap_or_else(|| match &self.node.kind {
+                    DagNodeKind::Matrix { elements, .. } => elements[index].clone(),
+                    _ => self.matrix_element(i, j),
+                })
+            })
+            .collect();
+        Ok(self.copy_annotations_to(Self::new(DagNodeKind::Matrix {
+            rows,
+            cols,
+            elements,
+        })))
+    }
+
+    fn copy_annotations_to(&self, mut result: Self) -> Self {
+        let metadata = &mut Arc::make_mut(&mut result.node).metadata;
+        metadata.name.clone_from(&self.node.metadata.name);
+        metadata.tags.clone_from(&self.node.metadata.tags);
+        result
+    }
+
     /// Serializes the shareable expression DAG into a topologically ordered graph.
     pub fn to_graph(&self) -> ExprGraph {
         if !self.contains_tensor_scalar() {
@@ -1567,6 +1678,20 @@ impl Expr {
             node: Arc::new(node),
         }
     }
+}
+
+fn check_replacement_index(
+    index: usize,
+    len: usize,
+    operation: &'static str,
+) -> Result<(), ExprShapeError> {
+    if index >= len {
+        return Err(ExprShapeError::new(
+            operation,
+            format!("index {index} is out of bounds for axis of length {len}"),
+        ));
+    }
+    Ok(())
 }
 
 impl Serialize for Expr {

@@ -150,6 +150,18 @@ subsystem. Pass a sequence of axes to trace out several subsystems. The
 result keeps the remaining axes in their original order. Tracing out all
 subsystems produces a 1-by-1 matrix.
 
+Use `set(index, value)` to return a new expression with an entry, row, or
+column replaced. In a matrix index tuple, `...` selects a whole axis.
+
+```python
+A = ld.zeros((2, 3))
+A = A.set((0, 1), ld.Expr(4))
+A = A.set((1, ...), ld.vector([1, 2, 3]))
+A = A.set((..., -1), [5, 6])
+
+v = ld.zeros(3).set(-1, 2j)
+```
+
 ### Execution settings
 
 Calls without a dataset use automatic CPU/JIT selection by default. Pass an

@@ -5,7 +5,7 @@ use pyo3::{
     class::basic::CompareOp,
     exceptions::{PyIndexError, PyTypeError, PyValueError},
     prelude::*,
-    types::{PyAny, PySlice, PySliceMethods, PyTuple},
+    types::{PyAny, PyEllipsis, PySlice, PySliceMethods, PyTuple},
 };
 
 use laddu_expr::parameters::Parameter;
@@ -137,14 +137,79 @@ fn resolve_index(index: isize, len: usize) -> PyResult<usize> {
     )))
 }
 
-fn require_full_slice(slice: &Bound<'_, PySlice>, len: usize) -> PyResult<()> {
+fn selects_full_axis(index: &Bound<'_, PyAny>, len: usize) -> PyResult<bool> {
+    let Ok(slice) = index.cast::<PySlice>() else {
+        return Ok(index.is_instance_of::<PyEllipsis>());
+    };
     let indices = slice.indices(isize::try_from(len).map_err(to_py_err)?)?;
     if indices.start == 0 && indices.stop == len as isize && indices.step == 1 {
-        Ok(())
+        Ok(true)
     } else {
         Err(PyIndexError::new_err(
             "matrix indexing supports only full row or column slices",
         ))
+    }
+}
+
+enum ExprIndex {
+    Component(usize),
+    Element(usize, usize),
+    Row(usize),
+    Col(usize),
+}
+
+impl ExprIndex {
+    fn parse(expr: &Expr, index: &Bound<'_, PyAny>) -> PyResult<Self> {
+        match expr.shape().map_err(to_py_err)? {
+            ExprShape::Vector { len } => Ok(Self::Component(resolve_index(index.extract()?, len)?)),
+            ExprShape::Matrix { rows, cols } => {
+                let (row, col) = index.extract::<(Bound<'_, PyAny>, Bound<'_, PyAny>)>()?;
+                if selects_full_axis(&col, cols)? {
+                    return Ok(Self::Row(resolve_index(row.extract()?, rows)?));
+                }
+                if selects_full_axis(&row, rows)? {
+                    return Ok(Self::Col(resolve_index(col.extract()?, cols)?));
+                }
+                Ok(Self::Element(
+                    resolve_index(row.extract()?, rows)?,
+                    resolve_index(col.extract()?, cols)?,
+                ))
+            }
+            ExprShape::Scalar => Err(PyTypeError::new_err(
+                "a scalar expression cannot be indexed",
+            )),
+        }
+    }
+
+    fn get(self, expr: &Expr) -> PyResult<PyExpr> {
+        match self {
+            Self::Component(i) => Ok(expr.component(i).into()),
+            Self::Element(i, j) => Ok(expr.matrix_element(i, j).into()),
+            Self::Row(i) => expr.row(i).map(PyExpr::from).map_err(to_py_err),
+            Self::Col(j) => expr.col(j).map(PyExpr::from).map_err(to_py_err),
+        }
+    }
+
+    fn replace(self, expr: &Expr, value: &Bound<'_, PyAny>) -> PyResult<Expr> {
+        let value =
+            if matches!(self, Self::Row(_) | Self::Col(_)) && !value.is_instance_of::<PyExpr>() {
+                let values = value.extract::<Vec<Bound<'_, PyAny>>>()?;
+                expr_vector(
+                    values
+                        .iter()
+                        .map(extract_expr)
+                        .collect::<PyResult<Vec<_>>>()?,
+                )
+            } else {
+                extract_expr(value)?
+            };
+        match self {
+            Self::Component(i) => expr.with_component(i, value),
+            Self::Element(i, j) => expr.with_element(i, j, value),
+            Self::Row(i) => expr.with_row(i, &value),
+            Self::Col(j) => expr.with_col(j, &value),
+        }
+        .map_err(to_py_err)
     }
 }
 
@@ -364,29 +429,22 @@ impl PyExpr {
 
     /// Select a vector component, matrix element, or full matrix row or column.
     fn __getitem__(&self, index: &Bound<'_, PyAny>) -> PyResult<Self> {
-        match self.inner.shape().map_err(to_py_err)? {
-            ExprShape::Vector { len } => Ok(self
-                .inner
-                .component(resolve_index(index.extract()?, len)?)
-                .into()),
-            ExprShape::Matrix { rows, cols } => {
-                let (row, col) = index.extract::<(Bound<'_, PyAny>, Bound<'_, PyAny>)>()?;
-                if let Ok(slice) = col.cast::<PySlice>() {
-                    require_full_slice(slice, cols)?;
-                    return self.row(row.extract()?);
-                }
-                if let Ok(slice) = row.cast::<PySlice>() {
-                    require_full_slice(slice, rows)?;
-                    return self.col(col.extract()?);
-                }
-                let row = resolve_index(row.extract()?, rows)?;
-                let col = resolve_index(col.extract()?, cols)?;
-                Ok(self.inner.matrix_element(row, col).into())
-            }
-            ExprShape::Scalar => Err(PyTypeError::new_err(
-                "a scalar expression cannot be indexed",
-            )),
-        }
+        ExprIndex::parse(&self.inner, index)?.get(&self.inner)
+    }
+
+    /// Return a new expression with the indexed component, entry, row, or column replaced.
+    ///
+    /// Use ``(i, ...)`` for a full row or ``(..., j)`` for a full column.
+    /// A row or column replacement accepts a matching vector expression or a sequence
+    /// of scalar entries. Element replacement accepts a scalar expression or number.
+    #[pyo3(signature = (
+        index: "int | tuple[object, object]",
+        value: "Expr | complex | Sequence[Expr | complex]"
+    ))]
+    fn set(&self, index: &Bound<'_, PyAny>, value: &Bound<'_, PyAny>) -> PyResult<Self> {
+        Ok(ExprIndex::parse(&self.inner, index)?
+            .replace(&self.inner, value)?
+            .into())
     }
 
     #[pyo3(signature = (row, col))]
