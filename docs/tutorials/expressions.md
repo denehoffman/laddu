@@ -239,7 +239,12 @@ the $(+---)$ metric and positional order $(E,p_x,p_y,p_z)$:
 ```python
 parent = ld.Vec4.event("ks1") + ld.Vec4.event("ks2")
 daughter_in_parent_frame = ld.Vec4.event("ks1").boost(-parent.beta())
+energy = daughter_in_parent_frame.e
+momentum = daughter_in_parent_frame.momentum
 ```
+
+`px`, `py`, and `pz` are properties on both vector types. `Expr.real` and
+`Expr.imag` are also properties.
 
 An edge's optional `p4` accepts either the legacy event-column name or an
 already-built symbolic four-vector. Strings retain their event-column

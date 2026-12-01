@@ -149,7 +149,7 @@ def sequential_wave(
     )
 
     angular = ld.Expr(0.0)
-    for resonance_helicity in resonance_spin.projections():
+    for resonance_helicity in resonance_spin.projections:
         final_projection = resonance_helicity - recoil_helicity
         production_coupling = ld.clebsch_gordan(
             j1=resonance_spin,
@@ -242,14 +242,14 @@ def build_model(channel: ld.Channel, efficiency: ld.Expr | None = None) -> ld.Mo
     recoil_spin = channel.particle('recoil').spin
     first_kaon_spin = channel.particle('ks1').spin
     second_kaon_spin = channel.particle('ks2').spin
-    photon_helicities = [helicity for helicity in photon_spin.projections() if helicity != ld.M(0)]
+    photon_helicities = [helicity for helicity in photon_spin.projections if helicity != ld.M(0)]
 
     coherent = ld.Expr(0.0)
     for photon_helicity in photon_helicities:
-        for target_helicity in target_spin.projections():
-            for recoil_helicity in recoil_spin.projections():
-                for first_kaon_helicity in first_kaon_spin.projections():
-                    for second_kaon_helicity in second_kaon_spin.projections():
+        for target_helicity in target_spin.projections:
+            for recoil_helicity in recoil_spin.projections:
+                for first_kaon_helicity in first_kaon_spin.projections:
+                    for second_kaon_helicity in second_kaon_spin.projections:
                         f0_wave = sequential_wave(
                             channel,
                             f0_particle,

@@ -124,17 +124,20 @@ impl PyVec3 {
         self.dot(other)
     }
 
-    /// Return the x component.
+    #[getter]
+    /// Expr: The x component.
     fn px(&self) -> PyExpr {
         self.inner.px().into()
     }
 
-    /// Return the y component.
+    #[getter]
+    /// Expr: The y component.
     fn py(&self) -> PyExpr {
         self.inner.py().into()
     }
 
-    /// Return the z component.
+    #[getter]
+    /// Expr: The z component.
     fn pz(&self) -> PyExpr {
         self.inner.pz().into()
     }
@@ -293,34 +296,39 @@ impl PyVec4 {
         }
     }
 
-    /// Return the x momentum component.
+    #[getter]
+    /// Expr: The x momentum component.
     fn px(&self) -> PyExpr {
         self.inner.px().into()
     }
 
-    /// Return the y momentum component.
+    #[getter]
+    /// Expr: The y momentum component.
     fn py(&self) -> PyExpr {
         self.inner.py().into()
     }
 
-    /// Return the z momentum component.
+    #[getter]
+    /// Expr: The z momentum component.
     fn pz(&self) -> PyExpr {
         self.inner.pz().into()
     }
 
-    /// Return the energy component.
+    #[getter]
+    /// Expr: The energy component.
     fn e(&self) -> PyExpr {
         self.inner.e().into()
     }
 
-    /// Return the spatial momentum as a three-vector.
+    #[getter]
+    /// Vec3: The spatial momentum.
     fn momentum(&self) -> PyVec3 {
         PyVec3 {
             inner: self.inner.momentum(),
         }
     }
 
-    /// Alias for :meth:`momentum`.
+    /// Return the spatial momentum exposed by :attr:`momentum`.
     fn vec3(&self) -> PyVec3 {
         PyVec3 {
             inner: self.inner.vec3(),

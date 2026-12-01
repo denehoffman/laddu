@@ -41,18 +41,23 @@ impl PartialWave {
     /// Returns [`LadduPhysicsError`] when `j` lies outside the range permitted
     /// by `l` and `s` or has incompatible integer/half-integer parity.
     pub fn validate_coupling(j: J, l: L, s: S) -> LadduPhysicsResult<()> {
-        let l_twice = 2 * l.value();
-        let s_twice = s.doubled();
-        let j_twice = j.doubled();
-        let min = l_twice.abs_diff(s_twice);
-        let max = l_twice + s_twice;
-        if j_twice >= min && j_twice <= max && (j_twice - min).is_multiple_of(2) {
+        if Self::orbital_bounds(j, s).is_some_and(|(min, max)| (min..=max).contains(&l.value())) {
             Ok(())
         } else {
             Err(LadduPhysicsError::invalid_relation(
                 "j, l, and s must be compatible",
             ))
         }
+    }
+
+    fn orbital_bounds(j: J, s: S) -> Option<(u32, u32)> {
+        let j_twice = j.doubled();
+        let s_twice = s.doubled();
+        let difference = j_twice.abs_diff(s_twice);
+        // Integral orbital momentum requires J and S to have matching parity.
+        difference
+            .is_multiple_of(2)
+            .then_some((difference / 2, j_twice.midpoint(s_twice)))
     }
 }
 
@@ -241,6 +246,19 @@ impl SelectionRules {
         parent: &ParticleProperties,
         daughters: (&ParticleProperties, &ParticleProperties),
     ) -> PartialWaveScan {
+        Self::scan_with_limit(&self.rules, parent, daughters, Some(self.max_l))
+    }
+
+    /// Scan the orbital momenta that can couple to the parent spin.
+    ///
+    /// An optional `max_l` further limits the range allowed by angular
+    /// momentum coupling.
+    pub fn scan_with_limit(
+        rules: &RuleSet,
+        parent: &ParticleProperties,
+        daughters: (&ParticleProperties, &ParticleProperties),
+        max_l: Option<L>,
+    ) -> PartialWaveScan {
         let mut missing_inputs = Vec::new();
 
         let Some(parent_j) = parent.spin else {
@@ -270,14 +288,15 @@ impl SelectionRules {
         let mut candidates = Vec::new();
 
         for s in Self::coupled_spins(ja, jb) {
-            for l_raw in 0..=self.max_l.value() {
+            let Some((min_l, coupling_max_l)) = PartialWave::orbital_bounds(parent_j, s) else {
+                continue;
+            };
+            let max_l = max_l.map_or(coupling_max_l, |limit| coupling_max_l.min(limit.value()));
+            for l_raw in min_l..=max_l {
                 let l = L::int(l_raw);
+                let wave = PartialWave { j: parent_j, l, s };
 
-                let Ok(wave) = PartialWave::new(parent_j, l, s) else {
-                    continue;
-                };
-
-                let report = self.rules.evaluate(parent, daughters, l, s);
+                let report = rules.evaluate(parent, daughters, l, s);
                 let inferred = AllowedPartialWave::new(wave, daughters);
 
                 candidates.push(PartialWaveCandidate {

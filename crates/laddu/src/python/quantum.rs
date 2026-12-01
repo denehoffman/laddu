@@ -8,7 +8,7 @@ use pyo3::{
     exceptions::{PyTypeError, PyValueError},
     prelude::*,
     type_hint_union,
-    types::PyAny,
+    types::{PyAny, PyFloat},
 };
 
 use super::error::to_py_err;
@@ -193,7 +193,8 @@ impl PyJ {
     fn is_integer(&self) -> bool {
         self.inner.is_integer()
     }
-    /// Return all magnetic projections from ``-j`` through ``+j``.
+    #[getter]
+    /// list[M]: Magnetic projections from ``-j`` through ``+j``.
     fn projections(&self) -> Vec<PyM> {
         self.inner
             .projections()
@@ -237,8 +238,8 @@ impl PyJ {
     fn __repr__(&self) -> String {
         half_repr("J", i64::from(self.inner.doubled()))
     }
-    fn __hash__(&self) -> u32 {
-        self.inner.doubled()
+    fn __hash__(&self, py: Python<'_>) -> PyResult<isize> {
+        PyFloat::new(py, self.value()).hash()
     }
     fn __add__(&self, other: &Bound<'_, PyAny>) -> PyResult<Self> {
         Ok(Self {
@@ -299,7 +300,8 @@ impl PyS {
     fn is_integer(&self) -> bool {
         self.inner.is_integer()
     }
-    /// Return all allowed spin projections.
+    #[getter]
+    /// list[M]: Spin projections in ascending order.
     fn projections(&self) -> Vec<PyM> {
         self.inner
             .projections()
@@ -337,8 +339,8 @@ impl PyS {
     fn __repr__(&self) -> String {
         half_repr("S", i64::from(self.inner.doubled()))
     }
-    fn __hash__(&self) -> u32 {
-        self.inner.doubled()
+    fn __hash__(&self, py: Python<'_>) -> PyResult<isize> {
+        PyFloat::new(py, self.value()).hash()
     }
     fn __add__(&self, other: &Bound<'_, PyAny>) -> PyResult<Self> {
         Ok(Self {
@@ -391,7 +393,8 @@ impl PyL {
     fn parity(&self) -> PyParity {
         self.inner.orbital_parity().into()
     }
-    /// Return the integral projections from ``-L`` through ``+L``.
+    #[getter]
+    /// list[M]: Integral projections from ``-L`` through ``+L``.
     fn projections(&self) -> Vec<PyM> {
         self.inner
             .projections()
@@ -408,8 +411,8 @@ impl PyL {
     fn __str__(&self) -> String {
         self.inner.to_string()
     }
-    fn __hash__(&self) -> u32 {
-        self.inner.value()
+    fn __hash__(&self, py: Python<'_>) -> PyResult<isize> {
+        PyFloat::new(py, f64::from(self.inner)).hash()
     }
     fn __richcmp__(&self, other: &Bound<'_, PyAny>, op: CompareOp) -> PyResult<bool> {
         Ok(compare_i64(
@@ -471,8 +474,8 @@ impl PyM {
     fn __repr__(&self) -> String {
         half_repr("M", i64::from(self.inner.doubled()))
     }
-    fn __hash__(&self) -> i32 {
-        self.inner.doubled()
+    fn __hash__(&self, py: Python<'_>) -> PyResult<isize> {
+        PyFloat::new(py, self.value()).hash()
     }
     fn __neg__(&self) -> Self {
         Self { inner: -self.inner }
@@ -1047,6 +1050,34 @@ pub struct PyRuleSet {
 
 #[pymethods]
 impl PyRuleSet {
+    #[classattr]
+    #[pyo3(name = "ANGULAR")]
+    /// Apply only angular-momentum coupling.
+    fn angular_preset() -> Self {
+        Self::angular()
+    }
+
+    #[classattr]
+    #[pyo3(name = "STRONG")]
+    /// Standard strong-interaction rules.
+    fn strong_preset() -> Self {
+        Self::strong()
+    }
+
+    #[classattr]
+    #[pyo3(name = "ELECTROMAGNETIC")]
+    /// Standard electromagnetic-interaction rules.
+    fn electromagnetic_preset() -> Self {
+        Self::electromagnetic()
+    }
+
+    #[classattr]
+    #[pyo3(name = "WEAK")]
+    /// Standard weak-interaction rules.
+    fn weak_preset() -> Self {
+        Self::weak()
+    }
+
     #[staticmethod]
     /// Return a rule set containing only angular-momentum coupling.
     fn angular() -> Self {
@@ -1119,27 +1150,27 @@ impl PyRuleSet {
     #[pyo3(signature = (
         parent,
         *,
-        daughter_a,
-        daughter_b,
+        a,
+        b,
         l: "L | float | fractions.Fraction",
         s: "S | float | fractions.Fraction"
     ))]
-    /// Evaluate this rule set for ``parent -> daughter_a daughter_b``.
+    /// Evaluate this rule set for ``parent -> a b``.
     ///
     /// `l` must be a nonnegative integer-valued orbital angular momentum. `s`
     /// must be a nonnegative integer or half-integer coupled spin.
     fn evaluate(
         &self,
         parent: &PyParticle,
-        daughter_a: &PyParticle,
-        daughter_b: &PyParticle,
+        a: &PyParticle,
+        b: &PyParticle,
         l: &Bound<'_, PyAny>,
         s: &Bound<'_, PyAny>,
     ) -> PyResult<PyRuleReport> {
         Ok(PyRuleReport {
             inner: self.inner.evaluate(
                 &parent.inner,
-                (&daughter_a.inner, &daughter_b.inner),
+                (&a.inner, &b.inner),
                 l.extract::<PyL>()?.inner,
                 extract_spin(s)?,
             ),
@@ -1247,71 +1278,72 @@ impl PyAllowedPartialWave {
 #[pyclass(name = "SelectionRules", module = "laddu", frozen, skip_from_py_object)]
 #[derive(Clone)]
 pub struct PySelectionRules {
-    inner: SelectionRules,
+    rules: RuleSet,
+    max_l: Option<L>,
 }
 
 #[pymethods]
 impl PySelectionRules {
     #[new]
-    #[pyo3(signature = (
-        rules,
-        max_l: "L | float | fractions.Fraction"
-    ))]
-    /// Construct from a rule set and maximum orbital angular momentum.
+    #[pyo3(signature = (rules, *, max_l: "L | float | fractions.Fraction | None" = None))]
+    /// Construct from a rule set and an optional orbital angular momentum cap.
     ///
-    /// `max_l` must be a nonnegative integer-valued orbital angular momentum.
-    fn new(rules: &PyRuleSet, max_l: &Bound<'_, PyAny>) -> PyResult<Self> {
-        Ok(Self {
-            inner: SelectionRules::new(rules.inner.clone(), max_l.extract::<PyL>()?.inner),
-        })
+    /// With `max_l=None`, scan every orbital angular momentum permitted by
+    /// the parent and daughter spins. A numeric cap must be a nonnegative
+    /// integer, including when supplied as a float or fraction.
+    fn new(rules: &PyRuleSet, max_l: Option<PyL>) -> Self {
+        Self {
+            rules: rules.inner.clone(),
+            max_l: max_l.map(|value| value.inner),
+        }
     }
 
     #[staticmethod]
-    #[pyo3(signature = (max_l: "L | float | fractions.Fraction"))]
+    #[pyo3(signature = (*, max_l: "L | float | fractions.Fraction | None" = None))]
+    /// Construct angular-momentum selection rules.
+    fn angular(max_l: Option<PyL>) -> Self {
+        Self::new(&PyRuleSet::angular(), max_l)
+    }
+
+    #[staticmethod]
+    #[pyo3(signature = (*, max_l: "L | float | fractions.Fraction | None" = None))]
     /// Construct strong-interaction selection rules.
-    ///
-    /// `max_l` must be a nonnegative integer-valued orbital angular momentum.
-    fn strong(max_l: &Bound<'_, PyAny>) -> PyResult<Self> {
-        Ok(Self {
-            inner: SelectionRules::strong(max_l.extract::<PyL>()?.inner),
-        })
+    fn strong(max_l: Option<PyL>) -> Self {
+        Self::new(&PyRuleSet::strong(), max_l)
     }
 
     #[staticmethod]
-    #[pyo3(signature = (max_l: "L | float | fractions.Fraction"))]
+    #[pyo3(signature = (*, max_l: "L | float | fractions.Fraction | None" = None))]
     /// Construct electromagnetic selection rules.
-    ///
-    /// `max_l` must be a nonnegative integer-valued orbital angular momentum.
-    fn electromagnetic(max_l: &Bound<'_, PyAny>) -> PyResult<Self> {
-        Ok(Self {
-            inner: SelectionRules::electromagnetic(max_l.extract::<PyL>()?.inner),
-        })
+    fn electromagnetic(max_l: Option<PyL>) -> Self {
+        Self::new(&PyRuleSet::electromagnetic(), max_l)
     }
 
     #[staticmethod]
-    #[pyo3(signature = (max_l: "L | float | fractions.Fraction"))]
+    #[pyo3(signature = (*, max_l: "L | float | fractions.Fraction | None" = None))]
     /// Construct weak-interaction selection rules.
-    ///
-    /// `max_l` must be a nonnegative integer-valued orbital angular momentum.
-    fn weak(max_l: &Bound<'_, PyAny>) -> PyResult<Self> {
-        Ok(Self {
-            inner: SelectionRules::weak(max_l.extract::<PyL>()?.inner),
-        })
+    fn weak(max_l: Option<PyL>) -> Self {
+        Self::new(&PyRuleSet::weak(), max_l)
     }
 
-    /// Return all allowed waves for ``parent -> daughter_a daughter_b``.
-    #[pyo3(signature = (parent, *, daughter_a, daughter_b))]
+    /// Return all allowed waves for ``parent -> a b``.
+    #[pyo3(signature = (parent, *, a, b))]
     fn allowed_partial_waves(
         &self,
         parent: &PyParticle,
-        daughter_a: &PyParticle,
-        daughter_b: &PyParticle,
+        a: &PyParticle,
+        b: &PyParticle,
     ) -> Vec<PyAllowedPartialWave> {
-        self.inner
-            .allowed_partial_waves(&parent.inner, (&daughter_a.inner, &daughter_b.inner))
-            .into_iter()
-            .map(|inner| PyAllowedPartialWave { inner })
-            .collect()
+        SelectionRules::scan_with_limit(
+            &self.rules,
+            &parent.inner,
+            (&a.inner, &b.inner),
+            self.max_l,
+        )
+        .into_allowed()
+        .into_iter()
+        .map(|inner| PyAllowedPartialWave { inner })
+        .collect()
     }
 }
 

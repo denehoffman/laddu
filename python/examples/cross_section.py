@@ -82,10 +82,7 @@ def subset_dataset(
     for name in dataset.p4_names():
         p4 = ld.Vec4.event(name)
         p4s[name] = np.column_stack(
-            [
-                dataset.evaluate(component, execution=execution, real=True)
-                for component in (p4.e(), p4.px(), p4.py(), p4.pz())
-            ]
+            [dataset.evaluate(component, execution=execution, real=True) for component in (p4.e, p4.px, p4.py, p4.pz)]
         )[mask]
     scalars = {
         name: np.asarray(

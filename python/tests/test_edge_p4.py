@@ -22,12 +22,18 @@ class EdgeFourVectorTests(unittest.TestCase):
         edge = ld.Edge('target', p4=expression)
 
         assert isinstance(edge.p4, ld.Vec4)
+        momentum = edge.p4.momentum
         np.testing.assert_allclose(
             [
-                ld.Model(edge.p4.e()).evaluate(real=True),
-                ld.Model(edge.p4.px()).evaluate(real=True),
+                ld.Model(edge.p4.e).evaluate(real=True),
+                ld.Model(edge.p4.px).evaluate(real=True),
+                ld.Model(edge.p4.py).evaluate(real=True),
+                ld.Model(edge.p4.pz).evaluate(real=True),
+                ld.Model(momentum.px).evaluate(real=True),
+                ld.Model(momentum.py).evaluate(real=True),
+                ld.Model(momentum.pz).evaluate(real=True),
             ],
-            [5.0, 1.0],
+            [5.0, 1.0, 2.0, 3.0, 1.0, 2.0, 3.0],
             rtol=0,
             atol=1e-12,
         )
