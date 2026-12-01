@@ -138,6 +138,49 @@ def test_linear_algebra_preserves_gradients_and_serialization() -> None:
     np.testing.assert_allclose(gradient, [-0.25])
 
 
+def test_replace_expression_items() -> None:
+    original = ld.zeros((2, 3)).tagged('matrix')
+    changed = original.set((-1, 1), ld.Expr(4))
+    changed = changed.set((0, slice(None)), ld.vector([1, 2, 3]))
+    changed = changed.set((slice(None), -1), [5j, 6])
+    assert_expression(original, np.zeros((2, 3)))
+    assert_expression(changed, [[1, 2, 5j], [0, 4, 6]])
+    assert_expression(changed.project(['other']), np.zeros((2, 3)))
+
+    vector = ld.vector([1, 2, 3])
+    assert_expression(vector.set(-2, 4), [1, 4, 3])
+    assert_expression(vector, [1, 2, 3])
+
+
+def test_set_preserves_earlier_expressions_and_gradients() -> None:
+    x = ld.parameter('x', initial=3)
+    original = (ld.eye(2) @ ld.matrix([[1, 2, 3], [4, 5, 6]])) * 2
+    earlier = original.set((0, 1), 4j).set((-1, ...), ld.vector([7, 8, 9]))
+    result = earlier.set((..., -1), [x, 1]).set((1, 0), earlier[0, 1])
+
+    assert_expression(original, [[2, 4, 6], [8, 10, 12]])
+    assert_expression(earlier, [[2, 4j, 6], [7, 8, 9]])
+    assert_expression(result, [[2, 4j, 3], [4j, 8, 1]])
+    assert_expression(result[-1, ...], [4j, 8, 1])
+    assert_expression(result[..., -1], [3, 1])
+    value, gradient = ld.Model(result[0, 2]).value_and_gradient()
+    np.testing.assert_allclose(value, 3)
+    np.testing.assert_allclose(gradient, [1])
+
+
+def test_set_rejects_invalid_indices_and_shapes() -> None:
+    matrix = ld.eye(2)
+    with pytest.raises(IndexError):
+        matrix.set((2, ...), [1, 2])
+    with pytest.raises(IndexError):
+        matrix.set((slice(None), slice(1)), [1, 2])
+    with pytest.raises(ld.LadduError, match=r'vector\[2\]'):
+        matrix.set((0, ...), ld.ones(3))
+    with pytest.raises(ld.LadduError, match='expected scalar'):
+        matrix.set((0, 0), ld.ones(2))
+    assert_expression(matrix, np.eye(2))
+
+
 def test_invalid_indices_and_shapes() -> None:
     a = ld.ones((2, 3))
     v = ld.ones(2)

@@ -4,7 +4,7 @@ use crate::{
     Expr, ExprShape, ExprShapeError, dot, matmul, matrix_from_flat, matvec, solve, vector,
 };
 
-fn vector_len(expr: &Expr, operation: &'static str) -> Result<usize, ExprShapeError> {
+pub(crate) fn vector_len(expr: &Expr, operation: &'static str) -> Result<usize, ExprShapeError> {
     match expr.shape()? {
         ExprShape::Vector { len } => Ok(len),
         shape => Err(ExprShapeError::new(
@@ -14,7 +14,10 @@ fn vector_len(expr: &Expr, operation: &'static str) -> Result<usize, ExprShapeEr
     }
 }
 
-fn matrix_dims(expr: &Expr, operation: &'static str) -> Result<(usize, usize), ExprShapeError> {
+pub(crate) fn matrix_dims(
+    expr: &Expr,
+    operation: &'static str,
+) -> Result<(usize, usize), ExprShapeError> {
     match expr.shape()? {
         ExprShape::Matrix { rows, cols } => Ok((rows, cols)),
         shape => Err(ExprShapeError::new(
