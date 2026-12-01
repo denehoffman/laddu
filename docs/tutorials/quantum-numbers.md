@@ -15,7 +15,7 @@ photon_spin = ld.S(1)
 nucleon_spin = ld.S(Fraction(1, 2))
 resonance_spin = ld.J(1.5)
 
-projections = resonance_spin.projections()
+projections = resonance_spin.projections
 allowed_totals = photon_spin.coupled_with(nucleon_spin)
 
 assert resonance_spin.doubled == 3
@@ -26,6 +26,7 @@ Use {py:class}`laddu.J` for total angular momentum,
 {py:class}`laddu.S` for spin, {py:class}`laddu.L` for integral orbital
 momentum, and {py:class}`laddu.M` for signed projections or helicities.
 `L.parity` is $(-1)^L$.
+`J.projections`, `S.projections`, and `L.projections` are properties.
 
 ```python
 d_wave = ld.L(2)

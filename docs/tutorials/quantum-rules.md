@@ -10,11 +10,11 @@ Assume `x_state` and `kaon` are the particles constructed in
 {doc}`quantum-numbers`. A rule set makes the physics assumptions explicit:
 
 ```python
-rules = ld.RuleSet.strong()
+rules = ld.RuleSet.STRONG
 report = rules.evaluate(
     x_state,
-    daughter_a=kaon,
-    daughter_b=kaon,
+    a=kaon,
+    b=kaon,
     l=ld.L(2),
     s=ld.S(0),
 )
@@ -27,8 +27,9 @@ if not report.is_allowed:
     ]
 ```
 
-Standard constructors are `RuleSet.angular()`, `strong()`,
-`electromagnetic()`, and `weak()`. Returned rule sets are immutable variants:
+The immutable presets are `RuleSet.ANGULAR`, `RuleSet.STRONG`,
+`RuleSet.ELECTROMAGNETIC`, and `RuleSet.WEAK`. Customization methods produce
+new rule sets.
 
 ```python
 strict = rules.with_unknown_policy("isospin", "reject")
@@ -41,15 +42,16 @@ particle metadata are incomplete.
 
 ## Enumerate candidate waves
 
-`SelectionRules` couples daughter spins, scans orbital angular momentum through
-`max_l`, checks coupling to the parent spin, and applies the rule set:
+`SelectionRules` couples the daughter spins, infers the allowed orbital
+angular momenta from the spins, and applies the rule set. Pass `max_l` to
+cap the orbital angular momentum.
 
 ```python
-selection = ld.SelectionRules.strong(max_l=ld.L(4))
+selection = ld.SelectionRules.strong()
 allowed = selection.allowed_partial_waves(
     x_state,
-    daughter_a=kaon,
-    daughter_b=kaon,
+    a=kaon,
+    b=kaon,
 )
 
 waves = [item.wave for item in allowed]

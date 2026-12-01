@@ -496,12 +496,14 @@ impl PyExpr {
         self.inner.matrix_element(row, col).into()
     }
 
-    /// Return the real part of this expression.
+    #[getter]
+    /// Expr: The real part of this scalar expression.
     fn real(&self) -> Self {
         self.inner.real().into()
     }
 
-    /// Return the imaginary part of this expression.
+    #[getter]
+    /// Expr: The imaginary part of this scalar expression.
     fn imag(&self) -> Self {
         self.inner.imag().into()
     }

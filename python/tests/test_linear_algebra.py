@@ -47,6 +47,8 @@ def test_vector_products_and_norms() -> None:
     assert_expression(v.T, values)
     assert_expression(v.H, values.conj())
     assert_expression(v[-1], values[-1])
+    assert_expression(v[0].real, values[0].real)
+    assert_expression(v[0].imag, values[0].imag)
     assert_expression(v.outer(w), np.outer(values, others))
     assert_expression(v.vdot(w), np.vdot(values, others))
     assert_expression(v @ w, np.dot(values, others))
