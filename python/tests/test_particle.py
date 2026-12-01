@@ -1,10 +1,19 @@
 # ruff: noqa: PT027, S101
 
 import unittest
+from typing import assert_type
 
 import laddu as ld
 
 PION_MASS = 0.1349768
+
+
+def test_builtin_particles_are_typed_particle_instances() -> None:
+    electron = assert_type(ld.particles.ELECTRON, ld.Particle)
+    positron = assert_type(ld.particles.POSITRON, ld.Particle)
+    assert isinstance(electron, ld.Particle)
+    assert electron.parity == ld.Parity.POSITIVE
+    assert positron.parity == ld.Parity.NEGATIVE
 
 
 class ParticleConstructionTests(unittest.TestCase):

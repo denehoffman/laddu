@@ -1,5 +1,5 @@
 [build-system]
-requires = ["maturin>=1.13,<2"]
+requires = ["maturin>=1.16,<2"]
 build-backend = "maturin"
 
 [project]
@@ -9,7 +9,7 @@ dynamic = ["version"]
 dependencies = ["numpy>=2", "mpi4py>=4"]
 
 [dependency-groups]
-dev = ["maturin>=1.13,<2", "ruff", "ty"]
+dev = ["maturin>=1.16,<2", "ruff", "ty==1.0.0"]
 
 [tool.maturin]
 module-name = "_laddu_mpi"

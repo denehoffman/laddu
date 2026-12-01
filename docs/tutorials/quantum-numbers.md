@@ -90,6 +90,18 @@ channel = ld.Channel(
 The `p4` names must match the dataset schema. Intermediate four-vectors such as
 `X` are reconstructed from the topology.
 
+Inspect the topology or the original edge settings directly on the channel.
+
+```python
+production = channel.vertex("production")
+assert production.incoming == ["gamma", "target"]
+assert production.outgoing == ["X", "recoil"]
+assert channel.edge("recoil").p4 == "recoil"
+```
+
+For generation settings, use `vertex.generation`, `edge.mass_proposal`, and
+`edge.initial_momentum`. Each returns `None` when the setting was omitted.
+
 ## Kinematic expressions and frames
 
 Channel helpers return symbolic expressions; no event data are traversed yet.

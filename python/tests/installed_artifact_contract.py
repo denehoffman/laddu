@@ -76,6 +76,22 @@ def assert_distribution_contents(distribution: str, module: ModuleType) -> None:
         message = f'{distribution} does not contain {module_leaf}/__init__.pyi'
         raise AssertionError(message)
 
+    particle_stub = next((path for path in files if path.parts == (module_leaf, 'particles.pyi')), None)
+    if particle_stub is None:
+        message = f'{distribution} does not contain {module_leaf}/particles.pyi'
+        raise AssertionError(message)
+    declarations = set(
+        re.findall(r'^([A-Z][A-Z0-9_]*): Final\[Particle\]$', particle_stub.read_text(encoding='utf-8'), re.MULTILINE)
+    )
+    particles = {name for name, value in vars(module.particles).items() if isinstance(value, module.Particle)}
+    if 'PHOTON' not in particles or declarations != particles:
+        message = (
+            f'{distribution} particle stub differs from the runtime catalog. '
+            f'Missing declarations: {sorted(particles - declarations)}. '
+            f'Extra declarations: {sorted(declarations - particles)}.'
+        )
+        raise AssertionError(message)
+
 
 def check_installed_artifact(module_name: str, backend: str, distribution: str) -> None:
     module = importlib.import_module(module_name)

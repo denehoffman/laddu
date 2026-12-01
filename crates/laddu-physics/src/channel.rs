@@ -142,7 +142,7 @@ impl Channel {
     ///
     /// Returns [`LadduPhysicsError`] when `edge` is not in this channel.
     pub fn properties(&self, edge: &str) -> LadduPhysicsResult<Option<&ParticleProperties>> {
-        Ok(self.require_edge(edge)?.properties.as_ref())
+        Ok(self.get_edge(edge)?.properties.as_ref())
     }
 
     /// Return the particle definition attached to an edge.
@@ -200,7 +200,13 @@ impl Channel {
         Ok(self.p4(edge)?.m2())
     }
 
-    fn require_edge(&self, name: &str) -> LadduPhysicsResult<&Edge> {
+    /// Retrieve a named particle edge and its configured properties.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LadduPhysicsError`] when `name` does not identify an edge in
+    /// this channel.
+    pub fn get_edge(&self, name: &str) -> LadduPhysicsResult<&Edge> {
         self.edges
             .get(name)
             .ok_or_else(|| LadduPhysicsError::invalid_relation(format!("unknown edge `{name}`")))
@@ -726,8 +732,8 @@ mod tests {
         channel.edge("included");
         channel.edge("excluded").generated_only();
 
-        assert!(channel.require_edge("included").unwrap().is_output());
-        assert!(!channel.require_edge("excluded").unwrap().is_output());
+        assert!(channel.get_edge("included").unwrap().is_output());
+        assert!(!channel.get_edge("excluded").unwrap().is_output());
     }
 
     #[test]
@@ -1202,13 +1208,13 @@ mod tests {
         );
         assert!(
             decoded
-                .require_edge("parent")
+                .get_edge("parent")
                 .unwrap()
                 .initial_momentum()
                 .is_some()
         );
         assert!(matches!(
-            decoded.require_edge("a").unwrap().mass_proposal(),
+            decoded.get_edge("a").unwrap().mass_proposal(),
             Some(MassProposal::Uniform {
                 low: 0.1,
                 high: 0.3
@@ -1226,11 +1232,11 @@ mod tests {
         let decoded: Channel = serde_json::from_str(&encoded).unwrap();
 
         assert!(matches!(
-            decoded.require_edge("beam").unwrap().explicit_p4(),
+            decoded.get_edge("beam").unwrap().explicit_p4(),
             Some(EdgeP4::EventColumn(column)) if column == "beam"
         ));
         assert!(matches!(
-            decoded.require_edge("target").unwrap().explicit_p4(),
+            decoded.get_edge("target").unwrap().explicit_p4(),
             Some(EdgeP4::Expression(_))
         ));
     }

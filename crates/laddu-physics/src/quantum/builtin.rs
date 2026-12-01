@@ -4,10 +4,10 @@ pub use baryons::*;
 pub use fundamental::*;
 pub use mesons::*;
 
-use crate::quantum::{J, L, Parity, ParticleProperties};
+use crate::quantum::{Isospin, J, L, M, Parity, ParticleProperties};
 
-// Audit reference for the compatibility-preserved values below; this conversion intentionally
-// retains the catalog's existing precision and does not silently adopt newer central values.
+// Reference for the catalog's particle data. Hadronic isospin projections
+// follow the generalized Gell-Mann–Nishijima formula in the Quark Model review.
 const PDG_2024: &str = "S. Navas et al. (Particle Data Group), Phys. Rev. D 110, 030001 (2024)";
 
 #[derive(Clone, Copy)]
@@ -34,8 +34,8 @@ struct ParticleRecord {
     c_parity: Option<Parity>,
     g_parity: Option<Parity>,
     charge: Option<i32>,
-    isospin_twice: Option<u32>,
-    flavor: Option<[i32; 4]>,
+    isospin: Option<Isospin>,
+    flavor: [Option<i32>; 4],
     mass: Option<f64>,
     pdg_id: i64,
     provenance: &'static str,
@@ -58,8 +58,8 @@ impl ParticleRecord {
             c_parity: None,
             g_parity: None,
             charge: None,
-            isospin_twice: None,
-            flavor: None,
+            isospin: None,
+            flavor: [Some(0); 4],
             mass: None,
             pdg_id,
             provenance: PDG_2024,
@@ -86,13 +86,29 @@ impl ParticleRecord {
         self
     }
 
-    const fn isospin(mut self, isospin_twice: u32) -> Self {
-        self.isospin_twice = Some(isospin_twice);
+    const fn isospin(mut self, twice_isospin: u32, twice_projection: Option<i32>) -> Self {
+        self.isospin = Some(Isospin {
+            isospin: J::half(twice_isospin),
+            projection: match twice_projection {
+                Some(value) => Some(M::half(value)),
+                None => None,
+            },
+        });
         self
     }
 
-    const fn flavor(mut self, strangeness: i32, charm: i32, bottomness: i32) -> Self {
-        self.flavor = Some([strangeness, charm, bottomness, 0]);
+    const fn flavor(mut self, strangeness: i32, charm: i32, bottomness: i32, topness: i32) -> Self {
+        self.flavor = [
+            Some(strangeness),
+            Some(charm),
+            Some(bottomness),
+            Some(topness),
+        ];
+        self
+    }
+
+    const fn mixed_strangeness(mut self) -> Self {
+        self.flavor[0] = None;
         self
     }
 
@@ -101,7 +117,7 @@ impl ParticleRecord {
         self
     }
 
-    const fn antiparticle(mut self, name: &'static str) -> Self {
+    fn antiparticle(mut self, name: &'static str) -> Self {
         self.name = name;
         self.species = match self.species {
             SpeciesRecord::Pair(particle, antiparticle) => {
@@ -119,16 +135,14 @@ impl ParticleRecord {
             ParticleKind::Meson => ParticleKind::Meson,
             ParticleKind::Baryon(number) => ParticleKind::Baryon(-number),
         };
-        self.charge = match self.charge {
-            Some(value) => Some(-value),
-            None => None,
-        };
-        self.flavor = match self.flavor {
-            Some([strangeness, charm, bottomness, topness]) => {
-                Some([-strangeness, -charm, -bottomness, -topness])
-            }
-            None => None,
-        };
+        if !self.spin_twice.is_multiple_of(2) {
+            self.parity = self.parity.map(|parity| -parity);
+        }
+        self.charge = self.charge.map(|value| -value);
+        self.flavor = self.flavor.map(|flavor| flavor.map(|value| -value));
+        if let Some(isospin) = &mut self.isospin {
+            isospin.projection = isospin.projection.map(|projection| -projection);
+        }
         self.pdg_id = -self.pdg_id;
         self
     }
@@ -161,13 +175,16 @@ impl ParticleRecord {
         particle.c_parity = self.c_parity;
         particle.g_parity = self.g_parity;
         particle.charge = self.charge;
-        particle.isospin = self.isospin_twice.map(|value| J::half(value).into());
-        if let Some([strangeness, charm, bottomness, topness]) = self.flavor {
-            particle.strangeness = Some(strangeness);
-            particle.charm = Some(charm);
-            particle.bottomness = Some(bottomness);
-            particle.topness = Some(topness);
-        }
+        particle.isospin = self.isospin.map(|isospin| {
+            Isospin::new(isospin.isospin, isospin.projection)
+                .expect("built-in isospin projection must match total isospin")
+        });
+        [
+            particle.strangeness,
+            particle.charm,
+            particle.bottomness,
+            particle.topness,
+        ] = self.flavor;
         particle.mass = self.mass;
         particle = particle.with_id("pdg", self.pdg_id);
         particle.check_invariants().unwrap_or_else(|error| {
@@ -216,14 +233,15 @@ pub mod fundamental {
             24,
         )
         .charge(1)
-        .isospin(0)
+        .isospin(0, Some(0))
         .mass(80.369);
 
         builtins! {
             /// Photon particle properties.
             PHOTON => ParticleRecord::new(
                 ParticleKind::Boson, "gamma", SpeciesRecord::SelfConjugate("photon"), 2, 22,
-            ).parity(Parity::Negative).c_parity(Parity::Negative).mass(0.0);
+            ).parity(Parity::Negative).c_parity(Parity::Negative)
+                .charge(0).isospin(0, Some(0)).mass(0.0);
             /// Positively charged W-boson particle properties.
             W_PLUS => W;
             /// Negatively charged W-boson particle properties.
@@ -231,11 +249,11 @@ pub mod fundamental {
             /// Z-boson particle properties.
             Z_BOSON => ParticleRecord::new(
                 ParticleKind::Boson, "Z0", SpeciesRecord::SelfConjugate("Z"), 2, 23,
-            ).isospin(0).mass(91.188);
+            ).charge(0).isospin(0, Some(0)).mass(91.188);
             /// Higgs-boson particle properties.
             HIGGS => ParticleRecord::new(
                 ParticleKind::Boson, "H", SpeciesRecord::SelfConjugate("Higgs"), 0, 25,
-            ).parity(Parity::Positive).c_parity(Parity::Positive).isospin(0).mass(125.20);
+            ).parity(Parity::Positive).c_parity(Parity::Positive).charge(0).isospin(0, Some(0)).mass(125.20);
         }
     }
 
@@ -243,6 +261,7 @@ pub mod fundamental {
     pub mod leptons {
         use super::*;
 
+        // Use the positive intrinsic parity convention for charged leptons.
         const ELECTRON_RECORD: ParticleRecord = ParticleRecord::new(
             ParticleKind::Lepton([1, 0, 0]),
             "e-",
@@ -250,8 +269,9 @@ pub mod fundamental {
             1,
             11,
         )
+        .parity(Parity::Positive)
         .charge(-1)
-        .isospin(0)
+        .isospin(0, Some(0))
         .mass(0.000510998950);
         const MUON_RECORD: ParticleRecord = ParticleRecord::new(
             ParticleKind::Lepton([0, 1, 0]),
@@ -260,8 +280,9 @@ pub mod fundamental {
             1,
             13,
         )
+        .parity(Parity::Positive)
         .charge(-1)
-        .isospin(0)
+        .isospin(0, Some(0))
         .mass(0.1056583755);
         const TAU_RECORD: ParticleRecord = ParticleRecord::new(
             ParticleKind::Lepton([0, 0, 1]),
@@ -270,9 +291,13 @@ pub mod fundamental {
             1,
             15,
         )
+        .parity(Parity::Positive)
         .charge(-1)
-        .isospin(0)
+        .isospin(0, Some(0))
         .mass(1.77693);
+
+        // These flavor states mix mass eigenstates. Assigning intrinsic parity
+        // would also require specifying the nature of the neutrino.
         const ELECTRON_NEUTRINO_RECORD: ParticleRecord = ParticleRecord::new(
             ParticleKind::Lepton([1, 0, 0]),
             "nu_e",
@@ -281,7 +306,7 @@ pub mod fundamental {
             12,
         )
         .charge(0)
-        .isospin(0);
+        .isospin(0, Some(0));
         const MUON_NEUTRINO_RECORD: ParticleRecord = ParticleRecord::new(
             ParticleKind::Lepton([0, 1, 0]),
             "nu_mu",
@@ -290,7 +315,7 @@ pub mod fundamental {
             14,
         )
         .charge(0)
-        .isospin(0);
+        .isospin(0, Some(0));
         const TAU_NEUTRINO_RECORD: ParticleRecord = ParticleRecord::new(
             ParticleKind::Lepton([0, 0, 1]),
             "nu_tau",
@@ -299,7 +324,7 @@ pub mod fundamental {
             16,
         )
         .charge(0)
-        .isospin(0);
+        .isospin(0, Some(0));
 
         builtins! {
             /// Electron particle properties.
@@ -351,9 +376,10 @@ pub mod mesons {
             211,
         )
         .parity(Parity::Negative)
+        .g_parity(Parity::Negative)
         .charge(1)
-        .isospin(2)
-        .flavor(0, 0, 0)
+        .isospin(2, Some(2))
+        .flavor(0, 0, 0, 0)
         .mass(0.13957039);
         const K_CHARGED: ParticleRecord = ParticleRecord::new(
             ParticleKind::Meson,
@@ -364,8 +390,8 @@ pub mod mesons {
         )
         .parity(Parity::Negative)
         .charge(1)
-        .isospin(1)
-        .flavor(1, 0, 0)
+        .isospin(1, Some(1))
+        .flavor(1, 0, 0, 0)
         .mass(0.493677);
         const K_NEUTRAL: ParticleRecord = ParticleRecord::new(
             ParticleKind::Meson,
@@ -376,8 +402,8 @@ pub mod mesons {
         )
         .parity(Parity::Negative)
         .charge(0)
-        .isospin(1)
-        .flavor(1, 0, 0)
+        .isospin(1, Some(-1))
+        .flavor(1, 0, 0, 0)
         .mass(0.497611);
 
         builtins! {
@@ -389,7 +415,7 @@ pub mod mesons {
             PI_ZERO => ParticleRecord::new(
                 ParticleKind::Meson, "pi0", SpeciesRecord::SelfConjugate("pi0"), 0, 111,
             ).parity(Parity::Negative).c_parity(Parity::Positive).g_parity(Parity::Negative)
-                .charge(0).isospin(2).flavor(0, 0, 0).mass(0.1349768);
+                .charge(0).isospin(2, Some(0)).flavor(0, 0, 0, 0).mass(0.1349768);
             /// Positively charged kaon particle properties.
             K_PLUS => K_CHARGED;
             /// Negatively charged kaon particle properties.
@@ -401,21 +427,23 @@ pub mod mesons {
             /// Short-lived neutral kaon particle properties.
             K_SHORT => ParticleRecord::new(
                 ParticleKind::Meson, "K_S0", SpeciesRecord::SelfConjugate("K_S0"), 0, 310,
-            ).parity(Parity::Negative).mass(0.497611);
+            ).parity(Parity::Negative).charge(0).isospin(1, None)
+                .mixed_strangeness().mass(0.497611);
             /// Long-lived neutral kaon particle properties.
             K_LONG => ParticleRecord::new(
                 ParticleKind::Meson, "K_L0", SpeciesRecord::SelfConjugate("K_L0"), 0, 130,
-            ).parity(Parity::Negative).mass(0.497611);
+            ).parity(Parity::Negative).charge(0).isospin(1, None)
+                .mixed_strangeness().mass(0.497611);
             /// Eta-meson particle properties.
             ETA => ParticleRecord::new(
                 ParticleKind::Meson, "eta", SpeciesRecord::SelfConjugate("eta"), 0, 221,
             ).parity(Parity::Negative).c_parity(Parity::Positive).g_parity(Parity::Positive)
-                .isospin(0).mass(0.547862);
+                .charge(0).isospin(0, Some(0)).mass(0.547862);
             /// Eta-prime-meson particle properties.
             ETA_PRIME => ParticleRecord::new(
                 ParticleKind::Meson, "eta'", SpeciesRecord::SelfConjugate("eta'"), 0, 331,
             ).parity(Parity::Negative).c_parity(Parity::Positive).g_parity(Parity::Positive)
-                .isospin(0).mass(0.95778);
+                .charge(0).isospin(0, Some(0)).mass(0.95778);
         }
     }
 
@@ -431,8 +459,9 @@ pub mod mesons {
             213,
         )
         .parity(Parity::Negative)
+        .g_parity(Parity::Positive)
         .charge(1)
-        .isospin(2)
+        .isospin(2, Some(2))
         .mass(0.77511);
 
         builtins! {
@@ -444,21 +473,22 @@ pub mod mesons {
             RHO_ZERO => ParticleRecord::new(
                 ParticleKind::Meson, "rho0", SpeciesRecord::SelfConjugate("rho0"), 2, 113,
             ).parity(Parity::Negative).c_parity(Parity::Negative).g_parity(Parity::Positive)
-                .isospin(2).mass(0.77511);
+                .charge(0).isospin(2, Some(0)).mass(0.77511);
             /// Omega-meson particle properties.
             OMEGA => ParticleRecord::new(
                 ParticleKind::Meson, "omega", SpeciesRecord::SelfConjugate("omega"), 2, 223,
             ).parity(Parity::Negative).c_parity(Parity::Negative).g_parity(Parity::Negative)
-                .isospin(0).mass(0.78266);
+                .charge(0).isospin(0, Some(0)).mass(0.78266);
             /// Phi-meson particle properties.
             PHI => ParticleRecord::new(
                 ParticleKind::Meson, "phi", SpeciesRecord::SelfConjugate("phi"), 2, 333,
             ).parity(Parity::Negative).c_parity(Parity::Negative).g_parity(Parity::Negative)
-                .isospin(0).mass(1.019461);
+                .charge(0).isospin(0, Some(0)).mass(1.019461);
             /// J/psi-meson particle properties.
             J_PSI => ParticleRecord::new(
                 ParticleKind::Meson, "J/psi", SpeciesRecord::SelfConjugate("J/psi"), 2, 443,
-            ).parity(Parity::Negative).c_parity(Parity::Negative).isospin(0).mass(3.0969);
+            ).parity(Parity::Negative).c_parity(Parity::Negative).g_parity(Parity::Negative)
+                .charge(0).isospin(0, Some(0)).mass(3.0969);
         }
     }
 
@@ -475,8 +505,8 @@ pub mod mesons {
         )
         .parity(Parity::Negative)
         .charge(1)
-        .isospin(1)
-        .flavor(0, 1, 0)
+        .isospin(1, Some(1))
+        .flavor(0, 1, 0, 0)
         .mass(1.86966);
         const D_NEUTRAL: ParticleRecord = ParticleRecord::new(
             ParticleKind::Meson,
@@ -487,8 +517,8 @@ pub mod mesons {
         )
         .parity(Parity::Negative)
         .charge(0)
-        .isospin(1)
-        .flavor(0, 1, 0)
+        .isospin(1, Some(-1))
+        .flavor(0, 1, 0, 0)
         .mass(1.86484);
         const D_S: ParticleRecord = ParticleRecord::new(
             ParticleKind::Meson,
@@ -499,8 +529,8 @@ pub mod mesons {
         )
         .parity(Parity::Negative)
         .charge(1)
-        .isospin(0)
-        .flavor(1, 1, 0)
+        .isospin(0, Some(0))
+        .flavor(1, 1, 0, 0)
         .mass(1.96835);
 
         builtins! {
@@ -532,8 +562,8 @@ pub mod mesons {
         )
         .parity(Parity::Negative)
         .charge(1)
-        .isospin(1)
-        .flavor(0, 0, 1)
+        .isospin(1, Some(1))
+        .flavor(0, 0, 1, 0)
         .mass(5.27941);
         const B_NEUTRAL: ParticleRecord = ParticleRecord::new(
             ParticleKind::Meson,
@@ -544,8 +574,8 @@ pub mod mesons {
         )
         .parity(Parity::Negative)
         .charge(0)
-        .isospin(1)
-        .flavor(0, 0, 1)
+        .isospin(1, Some(-1))
+        .flavor(0, 0, 1, 0)
         .mass(5.27972);
         const B_S: ParticleRecord = ParticleRecord::new(
             ParticleKind::Meson,
@@ -556,8 +586,8 @@ pub mod mesons {
         )
         .parity(Parity::Negative)
         .charge(0)
-        .isospin(0)
-        .flavor(-1, 0, 1)
+        .isospin(0, Some(0))
+        .flavor(-1, 0, 1, 0)
         .mass(5.36693);
 
         builtins! {
@@ -590,8 +620,8 @@ pub mod baryons {
     )
     .parity(Parity::Positive)
     .charge(1)
-    .isospin(1)
-    .flavor(0, 0, 0)
+    .isospin(1, Some(1))
+    .flavor(0, 0, 0, 0)
     .mass(0.93827208816);
     const NEUTRON_RECORD: ParticleRecord = ParticleRecord::new(
         ParticleKind::Baryon(1),
@@ -602,8 +632,8 @@ pub mod baryons {
     )
     .parity(Parity::Positive)
     .charge(0)
-    .isospin(1)
-    .flavor(0, 0, 0)
+    .isospin(1, Some(-1))
+    .flavor(0, 0, 0, 0)
     .mass(0.93956542052);
     const LAMBDA_RECORD: ParticleRecord = ParticleRecord::new(
         ParticleKind::Baryon(1),
@@ -614,8 +644,8 @@ pub mod baryons {
     )
     .parity(Parity::Positive)
     .charge(0)
-    .isospin(0)
-    .flavor(-1, 0, 0)
+    .isospin(0, Some(0))
+    .flavor(-1, 0, 0, 0)
     .mass(1.115683);
     const SIGMA_PLUS_RECORD: ParticleRecord = ParticleRecord::new(
         ParticleKind::Baryon(1),
@@ -626,8 +656,8 @@ pub mod baryons {
     )
     .parity(Parity::Positive)
     .charge(1)
-    .isospin(2)
-    .flavor(-1, 0, 0)
+    .isospin(2, Some(2))
+    .flavor(-1, 0, 0, 0)
     .mass(1.18937);
     const SIGMA_ZERO_RECORD: ParticleRecord = ParticleRecord::new(
         ParticleKind::Baryon(1),
@@ -638,8 +668,8 @@ pub mod baryons {
     )
     .parity(Parity::Positive)
     .charge(0)
-    .isospin(2)
-    .flavor(-1, 0, 0)
+    .isospin(2, Some(0))
+    .flavor(-1, 0, 0, 0)
     .mass(1.192642);
     const SIGMA_MINUS_RECORD: ParticleRecord = ParticleRecord::new(
         ParticleKind::Baryon(1),
@@ -650,8 +680,8 @@ pub mod baryons {
     )
     .parity(Parity::Positive)
     .charge(-1)
-    .isospin(2)
-    .flavor(-1, 0, 0)
+    .isospin(2, Some(-2))
+    .flavor(-1, 0, 0, 0)
     .mass(1.197449);
     const XI_ZERO_RECORD: ParticleRecord = ParticleRecord::new(
         ParticleKind::Baryon(1),
@@ -662,8 +692,8 @@ pub mod baryons {
     )
     .parity(Parity::Positive)
     .charge(0)
-    .isospin(1)
-    .flavor(-2, 0, 0)
+    .isospin(1, Some(1))
+    .flavor(-2, 0, 0, 0)
     .mass(1.31486);
     const XI_MINUS_RECORD: ParticleRecord = ParticleRecord::new(
         ParticleKind::Baryon(1),
@@ -674,8 +704,8 @@ pub mod baryons {
     )
     .parity(Parity::Positive)
     .charge(-1)
-    .isospin(1)
-    .flavor(-2, 0, 0)
+    .isospin(1, Some(-1))
+    .flavor(-2, 0, 0, 0)
     .mass(1.32171);
     const OMEGA_MINUS_RECORD: ParticleRecord = ParticleRecord::new(
         ParticleKind::Baryon(1),
@@ -686,8 +716,8 @@ pub mod baryons {
     )
     .parity(Parity::Positive)
     .charge(-1)
-    .isospin(0)
-    .flavor(-3, 0, 0)
+    .isospin(0, Some(0))
+    .flavor(-3, 0, 0, 0)
     .mass(1.67245);
 
     builtins! {
@@ -865,8 +895,20 @@ mod tests {
             assert!(particle.is_antiparticle_of(antiparticle));
             assert!(antiparticle.is_antiparticle_of(particle));
             assert_eq!(particle.spin, antiparticle.spin);
-            assert_eq!(particle.parity, antiparticle.parity);
-            assert_eq!(particle.isospin, antiparticle.isospin);
+            let expected_parity = if particle.spin.unwrap().is_integer() {
+                particle.parity
+            } else {
+                particle.parity.map(|parity| -parity)
+            };
+            assert_eq!(antiparticle.parity, expected_parity);
+            assert_eq!(particle.g_parity, antiparticle.g_parity);
+            let particle_isospin = particle.isospin.unwrap();
+            let antiparticle_isospin = antiparticle.isospin.unwrap();
+            assert_eq!(particle_isospin.isospin, antiparticle_isospin.isospin);
+            assert_eq!(
+                particle_isospin.projection.map(|projection| -projection),
+                antiparticle_isospin.projection
+            );
             assert_eq!(particle.mass, antiparticle.mass);
             assert_eq!(particle.charge.map(|value| -value), antiparticle.charge);
             assert_eq!(
