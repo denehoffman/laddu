@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.31.0](https://github.com/denehoffman/laddu/compare/v0.30.3...v0.31.0) (2026-12-01)
+
+
+### ⚠ BREAKING CHANGES
+
+* **python:** Angular momentum projections, vector components, and real and imaginary expression parts are properties. SelectionRules and RuleSet use a and b for daughter keywords, and max_l is keyword-only.
+
+### Features
+
+* **python:** Simplify quantum and expression APIs ([d6067d1](https://github.com/denehoffman/laddu/commit/d6067d1293a7085fb47d5b65065378b6eaaeda0b))
+
+
+### Bug Fixes
+
+* Complete particle metadata and Python channel inspection ([6f4d1d0](https://github.com/denehoffman/laddu/commit/6f4d1d0107ec372a94598e0fba6c713853759f82))
+
 ## [0.30.3](https://github.com/denehoffman/laddu/compare/v0.30.2...v0.30.3) (2026-12-01)
 
 
