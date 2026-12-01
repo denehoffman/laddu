@@ -1,0 +1,165 @@
+"""Symbolic linear algebra through model compilation and evaluation."""
+
+import laddu as ld
+import numpy as np
+import pytest
+
+
+def assert_expression(expression: ld.Expr, expected: object) -> None:
+    array = np.asarray(expected)
+    np.testing.assert_equal(expression.shape, array.shape)
+    if array.ndim == 0:
+        actual = [ld.Model(expression).evaluate()]
+    else:
+        actual = [
+            ld.Model(expression[index[0] if array.ndim == 1 else index]).evaluate() for index in np.ndindex(array.shape)
+        ]
+    np.testing.assert_allclose(actual, array.ravel(), rtol=1e-12, atol=1e-12)
+
+
+def test_rearrange_and_index_matrix() -> None:
+    entries = np.array([[1 + 2j, 2 - 3j, 3], [4, 5j, 6]])
+    matrix = ld.matrix(entries.tolist())
+    assert_expression(matrix.T, entries.T)
+    assert_expression(matrix.transpose(), entries.T)
+    assert_expression(matrix.H, entries.conj().T)
+    assert_expression(matrix.dagger(), entries.conj().T)
+    assert_expression(matrix[-1, -2], entries[-1, -2])
+    assert_expression(matrix[0, :], entries[0, :])
+    assert_expression(matrix[:, -1], entries[:, -1])
+    assert_expression(matrix.row(-1), entries[-1, :])
+    assert_expression(matrix.col(0), entries[:, 0])
+    assert_expression(matrix.diagonal(), entries.diagonal())
+    assert_expression(matrix.trace(), entries.trace())
+    assert_expression(matrix.flatten(), entries.ravel())
+    assert_expression(matrix.reshape((3, 2)), entries.reshape(3, 2))
+    assert_expression(matrix.reshape(6).reshape((2, 3)), entries)
+    assert_expression(ld.vector([2j]).reshape(()), 2j)
+    assert_expression(matrix.triu(), np.triu(entries))
+    assert_expression(matrix.tril(), np.tril(entries))
+
+
+def test_vector_products_and_norms() -> None:
+    values = np.array([1 - 2j, 3, -2j])
+    others = np.array([1j, 2, 3 + 1j])
+    v = ld.vector(values.tolist())
+    w = ld.vector(others.tolist())
+    assert_expression(v.T, values)
+    assert_expression(v.H, values.conj())
+    assert_expression(v[-1], values[-1])
+    assert_expression(v.outer(w), np.outer(values, others))
+    assert_expression(v.vdot(w), np.vdot(values, others))
+    assert_expression(v @ w, np.dot(values, others))
+    assert_expression(v.cross(w), np.cross(values, others))
+    assert_expression(v.norm_sqr(), np.linalg.norm(values) ** 2)
+    assert_expression(v.norm(), np.linalg.norm(values))
+    assert_expression(v.normalize(), values / np.linalg.norm(values))
+    assert_expression(v.projector(), np.outer(values, values.conj()))
+    assert_expression(v.kron(w), np.kron(values, others))
+
+
+def test_matrix_products_and_powers() -> None:
+    left = np.array([[2, 1 - 2j], [3j, 4]])
+    right = np.array([[1j, 3], [-1, 2]])
+    values = np.array([1j, 2 - 1j])
+    a = ld.matrix(left.tolist())
+    b = ld.matrix(right.tolist())
+    v = ld.vector(values.tolist())
+    assert_expression(a @ b, left @ right)
+    assert_expression(a @ v, left @ values)
+    assert_expression(a.quadratic_form(v), np.vdot(values, left @ values))
+    assert_expression(a.hermitian_part(), (left + left.conj().T) / 2)
+    assert_expression(a.norm(), np.linalg.norm(left))
+    assert_expression(a.normalize(), left / np.linalg.norm(left))
+    assert_expression(a.commutator(b), left @ right - right @ left)
+    assert_expression(a.anticommutator(b), left @ right + right @ left)
+    assert_expression(a.kron(b), np.kron(left, right))
+    assert_expression(a.kron(v), np.kron(left, values))
+    for power in (-2, -1, 0, 1, 3, 4):
+        assert_expression(a.matrix_power(power), np.linalg.matrix_power(left, power))
+
+
+def test_partial_trace_keeps_subsystem_order() -> None:
+    left = np.array([[1, 2j], [3, 4]])
+    right = np.array([[2, 3, 1], [0, 4j, 0], [3, 4, 5]])
+    a = ld.matrix(left.tolist())
+    b = ld.matrix(right.tolist())
+    product = a.kron(b)
+    assert_expression(product.partial_trace((2, 3), 1), left * right.trace())
+    assert_expression(product.partial_trace((2, 3), [0]), right * left.trace())
+    assert_expression(product.partial_trace((2, 3), [1, 0]), [[left.trace() * right.trace()]])
+    assert_expression(product.partial_trace((2, 3), []), np.kron(left, right))
+
+    # Trace out the middle factor from a non-separable matrix.
+    entries = np.arange(144).reshape(12, 12)
+    mixed = ld.matrix(entries.tolist())
+    expected = np.trace(entries.reshape(2, 3, 2, 2, 3, 2), axis1=1, axis2=4)
+    assert_expression(mixed.partial_trace((2, 3, 2), 1), expected.reshape(4, 4))
+
+
+def test_symbolic_constructors() -> None:
+    v = ld.vector([1j, 2])
+    w = ld.vector([3, 4j])
+    eye = ld.eye(2)
+    zero = ld.zeros((2, 2))
+    assert_expression(eye, np.eye(2))
+    assert_expression(ld.zeros(3), np.zeros(3))
+    assert_expression(ld.ones((2, 3)), np.ones((2, 3)))
+    assert_expression(ld.ones(()), 1)
+    assert_expression(ld.diag(v), np.diag([1j, 2]))
+    assert_expression(ld.stack([1j, 2]), [1j, 2])
+    assert_expression(ld.stack([v, w]), [[1j, 2], [3, 4j]])
+    assert_expression(ld.stack([v, w], axis=-1), [[1j, 3], [2, 4j]])
+    assert_expression(ld.concatenate([v, w]), [1j, 2, 3, 4j])
+    assert_expression(ld.concatenate([eye, zero]), np.concatenate([np.eye(2), np.zeros((2, 2))]))
+    assert_expression(
+        ld.concatenate([eye, ld.ones((2, 1))], axis=1),
+        [[1, 0, 1], [0, 1, 1]],
+    )
+    assert_expression(
+        ld.block([[eye, zero], [zero, eye]]),
+        np.eye(4),
+    )
+    assert_expression(ld.block([[1, v], [w, 2]]), [[1, 1j, 2], [3, 4j, 2]])
+
+
+def test_linear_algebra_preserves_gradients_and_serialization() -> None:
+    x = ld.parameter('x', initial=2)
+    matrix = ld.diag(ld.stack([x, 3]))
+    v = ld.stack([x + 1j, 2])
+    expr = matrix.H.quadratic_form(v)
+    reconstructed = ld.Expr.from_json(expr.to_json())
+    value, gradient = ld.Model(reconstructed).value_and_gradient()
+    np.testing.assert_allclose(value, 22)
+    np.testing.assert_allclose(gradient, [13])
+
+    value, gradient = ld.Model(matrix.matrix_power(-2)[0, 0]).value_and_gradient()
+    np.testing.assert_allclose(value, 0.25)
+    np.testing.assert_allclose(gradient, [-0.25])
+
+
+def test_invalid_indices_and_shapes() -> None:
+    a = ld.ones((2, 3))
+    v = ld.ones(2)
+    with pytest.raises(IndexError):
+        _ = a[2, :]
+    with pytest.raises(IndexError):
+        _ = a[:, 1:]
+    with pytest.raises(IndexError):
+        _ = v[-3]
+    with pytest.raises(ld.LadduError, match='cannot reshape'):
+        a.reshape((2, 2))
+    with pytest.raises(ld.LadduError, match='square matrix'):
+        a.matrix_power(0)
+    with pytest.raises(ld.LadduError, match='length 3'):
+        v.cross(v)
+    with pytest.raises(ld.LadduError, match='same shape'):
+        ld.stack([v, ld.ones(3)])
+    with pytest.raises(ld.LadduError, match='join axis'):
+        ld.concatenate([ld.eye(2), a])
+    with pytest.raises(ld.LadduError, match='multiply to 4'):
+        ld.eye(4).partial_trace((2, 3), 1)
+    with pytest.raises(ld.LadduError, match='repeated'):
+        ld.eye(4).partial_trace((2, 2), [1, 1])
+    with pytest.raises(ld.LadduError, match='out of bounds'):
+        ld.eye(4).partial_trace((2, 2), 2)

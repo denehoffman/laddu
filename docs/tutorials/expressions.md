@@ -105,9 +105,9 @@ original model remains unchanged.
 
 Only scalar results are supported. Expressions can contain vectors, matrices,
 and linear solves internally: select a vector component with `vector[i]` or a
-matrix element with `matrix.at(i, j)` before constructing the model. A vector
-or matrix root raises `laddu.LadduError`; whole-array values and Jacobians are
-not returned by these methods.
+matrix element with `matrix[i, j]` or `matrix.at(i, j)` before constructing the
+model. A vector or matrix root raises `laddu.LadduError`; whole-array values
+and Jacobians are not returned by these methods.
 
 An expression that reads a scalar column such as `ld.scalar("mass")` or a
 four-momentum column needs a dataset containing that input. Calling either
@@ -116,6 +116,39 @@ required input and asking for a dataset. Inputs are never filled with invented
 values. Both positional `model.evaluate(dataset, ...)` and keyword
 `model.evaluate(dataset=dataset, ...)` calls remain supported, as do the
 corresponding `value_and_gradient` calls.
+
+### Symbolic linear algebra
+
+```python
+A = ld.matrix([[2.0, 1.0j], [-1.0j, 3.0]])
+v = ld.stack([ld.parameter("x", initial=1.0), 2.0])
+v = v.normalize()
+
+value = ld.Model(A.quadratic_form(v)).evaluate()
+adjoint = A.H
+first_row = A[0, :]
+last_column = A[:, -1]
+product = A @ v
+```
+
+Use `A.T` or `A.transpose()` for a transpose and `A.H` or `A.dagger()`
+for a conjugate transpose. A vector's transpose is the same vector, and
+its dagger conjugates its components. `flatten()` and `reshape(shape)`
+use row-major order. `matrix_power(0)` returns the identity, and negative
+powers use linear solves.
+
+`ld.eye(n)` builds an identity matrix, `ld.diag(v)` builds a diagonal
+matrix, and `ld.zeros(shape)` and `ld.ones(shape)` build filled expressions.
+An integer shape gives a vector length, a pair gives matrix dimensions,
+and an empty tuple gives a scalar. Matrix dimensions are positive.
+`ld.stack` adds an axis and `ld.concatenate` joins along an existing axis.
+`ld.block` takes a nested sequence of block rows.
+
+For a tensor-product matrix `A.kron(B)`, calling
+`partial_trace((A.shape[0], B.shape[0]), axes=1)` traces out the second
+subsystem. Pass a sequence of axes to trace out several subsystems. The
+result keeps the remaining axes in their original order. Tracing out all
+subsystems produces a 1-by-1 matrix.
 
 ### Execution settings
 

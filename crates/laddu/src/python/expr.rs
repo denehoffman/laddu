@@ -3,17 +3,18 @@ use std::path::PathBuf;
 use num::complex::Complex64;
 use pyo3::{
     class::basic::CompareOp,
-    exceptions::{PyTypeError, PyValueError},
+    exceptions::{PyIndexError, PyTypeError, PyValueError},
     prelude::*,
-    types::{PyAny, PyTuple},
+    types::{PyAny, PySlice, PySliceMethods, PyTuple},
 };
 
 use laddu_expr::parameters::Parameter;
 use laddu_expr::{
-    Expr, ExprShape, acos as expr_acos, atan2 as expr_atan2, cis as expr_cis,
-    complex as expr_complex, dot as expr_dot, event_scalar, matmul as expr_matmul,
-    matrix_from_flat, matvec as expr_matvec, polar_complex as expr_polar_complex,
-    solve as expr_solve, vector as expr_vector,
+    Expr, ExprShape, acos as expr_acos, atan2 as expr_atan2, block as expr_block, cis as expr_cis,
+    complex as expr_complex, concatenate as expr_concatenate, diag as expr_diag, dot as expr_dot,
+    event_scalar, eye as expr_eye, matmul as expr_matmul, matrix_from_flat, matvec as expr_matvec,
+    ones as expr_ones, polar_complex as expr_polar_complex, solve as expr_solve,
+    stack as expr_stack, vector as expr_vector, zeros as expr_zeros,
 };
 
 use super::query::PyPredicate;
@@ -106,6 +107,45 @@ fn matrix_product(lhs: Expr, rhs: Expr) -> PyResult<PyExpr> {
     };
     product.shape().map_err(to_py_err)?;
     Ok(product.into())
+}
+
+fn extract_shape(shape: &Bound<'_, PyAny>) -> PyResult<ExprShape> {
+    if let Ok(len) = shape.extract::<usize>() {
+        return Ok(ExprShape::Vector { len });
+    }
+    let dimensions = shape.extract::<Vec<usize>>()?;
+    match dimensions.as_slice() {
+        [] => Ok(ExprShape::Scalar),
+        &[len] => Ok(ExprShape::Vector { len }),
+        &[rows, cols] => Ok(ExprShape::Matrix { rows, cols }),
+        _ => Err(PyValueError::new_err(
+            "expression shape must have at most two dimensions",
+        )),
+    }
+}
+
+fn resolve_index(index: isize, len: usize) -> PyResult<usize> {
+    if index < 0 {
+        if let Some(index) = len.checked_sub(index.unsigned_abs()) {
+            return Ok(index);
+        }
+    } else if (index as usize) < len {
+        return Ok(index as usize);
+    }
+    Err(PyIndexError::new_err(format!(
+        "index {index} is out of bounds for axis of length {len}"
+    )))
+}
+
+fn require_full_slice(slice: &Bound<'_, PySlice>, len: usize) -> PyResult<()> {
+    let indices = slice.indices(isize::try_from(len).map_err(to_py_err)?)?;
+    if indices.start == 0 && indices.stop == len as isize && indices.step == 1 {
+        Ok(())
+    } else {
+        Err(PyIndexError::new_err(
+            "matrix indexing supports only full row or column slices",
+        ))
+    }
 }
 
 #[pymethods]
@@ -322,8 +362,31 @@ impl PyExpr {
         Ok(PyPredicate { inner })
     }
 
-    fn __getitem__(&self, index: usize) -> Self {
-        self.inner.component(index).into()
+    /// Select a vector component, matrix element, or full matrix row or column.
+    fn __getitem__(&self, index: &Bound<'_, PyAny>) -> PyResult<Self> {
+        match self.inner.shape().map_err(to_py_err)? {
+            ExprShape::Vector { len } => Ok(self
+                .inner
+                .component(resolve_index(index.extract()?, len)?)
+                .into()),
+            ExprShape::Matrix { rows, cols } => {
+                let (row, col) = index.extract::<(Bound<'_, PyAny>, Bound<'_, PyAny>)>()?;
+                if let Ok(slice) = col.cast::<PySlice>() {
+                    require_full_slice(slice, cols)?;
+                    return self.row(row.extract()?);
+                }
+                if let Ok(slice) = row.cast::<PySlice>() {
+                    require_full_slice(slice, rows)?;
+                    return self.col(col.extract()?);
+                }
+                let row = resolve_index(row.extract()?, rows)?;
+                let col = resolve_index(col.extract()?, cols)?;
+                Ok(self.inner.matrix_element(row, col).into())
+            }
+            ExprShape::Scalar => Err(PyTypeError::new_err(
+                "a scalar expression cannot be indexed",
+            )),
+        }
     }
 
     #[pyo3(signature = (row, col))]
@@ -359,9 +422,191 @@ impl PyExpr {
         self.inner.conj().into()
     }
 
-    /// Return the squared complex norm of this expression.
+    /// Return the sum of squared magnitudes of this expression's elements.
     fn norm_sqr(&self) -> Self {
         self.inner.norm_sqr().into()
+    }
+
+    /// Return the transpose of a matrix. Vectors and scalars retain their shape.
+    fn transpose(&self) -> PyResult<Self> {
+        self.inner.transpose().map(Self::from).map_err(to_py_err)
+    }
+
+    /// Return the conjugate transpose, or the conjugate of a vector or scalar.
+    fn dagger(&self) -> PyResult<Self> {
+        self.inner.dagger().map(Self::from).map_err(to_py_err)
+    }
+
+    #[getter(T)]
+    /// The transpose of this expression.
+    fn t(&self) -> PyResult<Self> {
+        self.transpose()
+    }
+
+    #[getter(H)]
+    /// The conjugate transpose of this expression.
+    fn h(&self) -> PyResult<Self> {
+        self.dagger()
+    }
+
+    /// Sum the entries on the main diagonal of a matrix.
+    fn trace(&self) -> PyResult<Self> {
+        self.inner.trace().map(Self::from).map_err(to_py_err)
+    }
+
+    /// Extract the main diagonal of a matrix as a vector.
+    fn diagonal(&self) -> PyResult<Self> {
+        self.inner.diagonal().map(Self::from).map_err(to_py_err)
+    }
+
+    /// Extract a matrix row as a vector. Negative indices count from the end.
+    fn row(&self, i: isize) -> PyResult<Self> {
+        let ExprShape::Matrix { rows, .. } = self.inner.shape().map_err(to_py_err)? else {
+            return Err(PyTypeError::new_err("row requires a matrix expression"));
+        };
+        self.inner
+            .row(resolve_index(i, rows)?)
+            .map(Self::from)
+            .map_err(to_py_err)
+    }
+
+    /// Extract a matrix column as a vector. Negative indices count from the end.
+    fn col(&self, j: isize) -> PyResult<Self> {
+        let ExprShape::Matrix { cols, .. } = self.inner.shape().map_err(to_py_err)? else {
+            return Err(PyTypeError::new_err("col requires a matrix expression"));
+        };
+        self.inner
+            .col(resolve_index(j, cols)?)
+            .map(Self::from)
+            .map_err(to_py_err)
+    }
+
+    /// Return the elements as a vector in row-major order.
+    fn flatten(&self) -> PyResult<Self> {
+        self.inner.flatten().map(Self::from).map_err(to_py_err)
+    }
+
+    /// Rearrange the elements in row-major order. An integer gives a vector length.
+    #[pyo3(signature = (shape: "int | Sequence[int]"))]
+    fn reshape(&self, shape: &Bound<'_, PyAny>) -> PyResult<Self> {
+        self.inner
+            .reshape(extract_shape(shape)?)
+            .map(Self::from)
+            .map_err(to_py_err)
+    }
+
+    /// Compute the outer product of two vectors without conjugating either.
+    fn outer(&self, other: &Self) -> PyResult<Self> {
+        self.inner
+            .outer(&other.inner)
+            .map(Self::from)
+            .map_err(to_py_err)
+    }
+
+    /// Compute the dot product of two vectors after conjugating this vector.
+    fn vdot(&self, other: &Self) -> PyResult<Self> {
+        self.inner
+            .vdot(&other.inner)
+            .map(Self::from)
+            .map_err(to_py_err)
+    }
+
+    /// Compute the cross product of two three-component vectors.
+    fn cross(&self, other: &Self) -> PyResult<Self> {
+        self.inner
+            .cross(&other.inner)
+            .map(Self::from)
+            .map_err(to_py_err)
+    }
+
+    /// Return the absolute, Euclidean, or Frobenius norm, according to rank.
+    fn norm(&self) -> Self {
+        self.inner.norm().into()
+    }
+
+    /// Divide the expression by its norm. A zero norm yields an undefined quotient.
+    fn normalize(&self) -> Self {
+        self.inner.normalize().into()
+    }
+
+    /// Compute the outer product of this vector and its conjugate.
+    fn projector(&self) -> PyResult<Self> {
+        self.inner.projector().map(Self::from).map_err(to_py_err)
+    }
+
+    /// Compute a Kronecker product. Mixed ranks align on the right.
+    fn kron(&self, other: &Self) -> PyResult<Self> {
+        self.inner
+            .kron(&other.inner)
+            .map(Self::from)
+            .map_err(to_py_err)
+    }
+
+    /// Keep the main diagonal and entries below it.
+    fn tril(&self) -> PyResult<Self> {
+        self.inner.tril().map(Self::from).map_err(to_py_err)
+    }
+
+    /// Keep the main diagonal and entries above it.
+    fn triu(&self) -> PyResult<Self> {
+        self.inner.triu().map(Self::from).map_err(to_py_err)
+    }
+
+    /// Return the average of a square matrix and its adjoint.
+    fn hermitian_part(&self) -> PyResult<Self> {
+        self.inner
+            .hermitian_part()
+            .map(Self::from)
+            .map_err(to_py_err)
+    }
+
+    /// Compute the scalar quadratic form of this matrix with vector `v`.
+    fn quadratic_form(&self, v: &Self) -> PyResult<Self> {
+        self.inner
+            .quadratic_form(&v.inner)
+            .map(Self::from)
+            .map_err(to_py_err)
+    }
+
+    /// Compute the matrix commutator ``self @ other - other @ self``.
+    fn commutator(&self, other: &Self) -> PyResult<Self> {
+        self.inner
+            .commutator(&other.inner)
+            .map(Self::from)
+            .map_err(to_py_err)
+    }
+
+    /// Compute the matrix anticommutator ``self @ other + other @ self``.
+    fn anticommutator(&self, other: &Self) -> PyResult<Self> {
+        self.inner
+            .anticommutator(&other.inner)
+            .map(Self::from)
+            .map_err(to_py_err)
+    }
+
+    /// Raise a square matrix to an integer power. Negative powers use linear solves.
+    fn matrix_power(&self, n: i32) -> PyResult<Self> {
+        self.inner
+            .matrix_power(n)
+            .map(Self::from)
+            .map_err(to_py_err)
+    }
+
+    /// Trace out zero-based subsystem axes from a square matrix.
+    ///
+    /// ``dims`` gives the subsystem dimensions in row-major tensor order.
+    /// The retained subsystems stay in their original order. Tracing out all
+    /// subsystems returns a 1-by-1 matrix.
+    #[pyo3(signature = (dims: "Sequence[int]", axes: "int | Sequence[int]"))]
+    fn partial_trace(&self, dims: Vec<usize>, axes: &Bound<'_, PyAny>) -> PyResult<Self> {
+        let axes = match axes.extract::<usize>() {
+            Ok(axis) => vec![axis],
+            Err(_) => axes.extract::<Vec<usize>>()?,
+        };
+        self.inner
+            .partial_trace(&dims, &axes)
+            .map(Self::from)
+            .map_err(to_py_err)
     }
 
     /// Apply the principal square-root function.
@@ -1074,6 +1319,77 @@ pub fn matrix(elements: Vec<Vec<Bound<'_, PyAny>>>) -> PyResult<PyExpr> {
     matrix_from_flat(rows, cols, flat)
         .map(PyExpr::from)
         .map_err(to_py_err)
+}
+
+#[pyfunction]
+/// Return a symbolic ``n``-by-``n`` identity matrix.
+pub fn eye(n: usize) -> PyResult<PyExpr> {
+    expr_eye(n).map(PyExpr::from).map_err(to_py_err)
+}
+
+#[pyfunction]
+#[pyo3(signature = (shape: "int | Sequence[int]"))]
+/// Return a symbolic array filled with zero. An integer gives a vector length.
+pub fn zeros(shape: &Bound<'_, PyAny>) -> PyResult<PyExpr> {
+    expr_zeros(extract_shape(shape)?)
+        .map(PyExpr::from)
+        .map_err(to_py_err)
+}
+
+#[pyfunction]
+#[pyo3(signature = (shape: "int | Sequence[int]"))]
+/// Return a symbolic array filled with one. An integer gives a vector length.
+pub fn ones(shape: &Bound<'_, PyAny>) -> PyResult<PyExpr> {
+    expr_ones(extract_shape(shape)?)
+        .map(PyExpr::from)
+        .map_err(to_py_err)
+}
+
+#[pyfunction]
+/// Build a symbolic diagonal matrix from a vector expression.
+pub fn diag(v: &PyExpr) -> PyResult<PyExpr> {
+    expr_diag(&v.inner).map(PyExpr::from).map_err(to_py_err)
+}
+
+#[pyfunction]
+#[pyo3(signature = (expressions: "Sequence[Expr | complex]", axis=0))]
+/// Stack scalars into a vector or vectors into a matrix along a new axis.
+///
+/// For vectors, use axis 0 to stack rows or axis 1 to stack columns.
+pub fn stack(expressions: Vec<Bound<'_, PyAny>>, axis: isize) -> PyResult<PyExpr> {
+    let expressions = expressions
+        .iter()
+        .map(extract_expr)
+        .collect::<PyResult<Vec<_>>>()?;
+    expr_stack(&expressions, axis)
+        .map(PyExpr::from)
+        .map_err(to_py_err)
+}
+
+#[pyfunction]
+#[pyo3(signature = (expressions: "Sequence[Expr]", axis=0))]
+/// Join symbolic vectors or matrices along an existing axis.
+pub fn concatenate(expressions: Vec<PyRef<'_, PyExpr>>, axis: isize) -> PyResult<PyExpr> {
+    let expressions = expressions
+        .iter()
+        .map(|expr| expr.inner.clone())
+        .collect::<Vec<_>>();
+    expr_concatenate(&expressions, axis)
+        .map(PyExpr::from)
+        .map_err(to_py_err)
+}
+
+#[pyfunction]
+#[pyo3(signature = (blocks: "Sequence[Sequence[Expr | complex]]"))]
+/// Assemble a symbolic matrix from block rows.
+///
+/// Scalars and vectors are treated as single-row blocks.
+pub fn block(blocks: Vec<Vec<Bound<'_, PyAny>>>) -> PyResult<PyExpr> {
+    let blocks = blocks
+        .iter()
+        .map(|row| row.iter().map(extract_expr).collect::<PyResult<Vec<_>>>())
+        .collect::<PyResult<Vec<_>>>()?;
+    expr_block(&blocks).map(PyExpr::from).map_err(to_py_err)
 }
 
 macro_rules! binary_function {

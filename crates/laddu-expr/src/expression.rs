@@ -1309,9 +1309,17 @@ impl Expr {
         }
     }
 
-    /// Returns an expression for the squared complex norm.
+    /// Returns the sum of the squared magnitudes of the expression's elements.
     pub fn norm_sqr(&self) -> Self {
-        unary(UnaryOp::NormSqr, self)
+        use crate::linear_algebra::sum;
+
+        match self.shape() {
+            Ok(ExprShape::Vector { len }) => sum(0..len, &|i| self.component(i).norm_sqr()),
+            Ok(ExprShape::Matrix { rows, cols }) => sum(0..rows * cols, &|i| {
+                self.matrix_element(i / cols, i % cols).norm_sqr()
+            }),
+            _ => unary(UnaryOp::NormSqr, self),
+        }
     }
 
     /// Returns an expression for the principal square root.
