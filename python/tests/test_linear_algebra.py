@@ -172,8 +172,8 @@ def test_set_rejects_invalid_indices_and_shapes() -> None:
     matrix = ld.eye(2)
     with pytest.raises(IndexError):
         matrix.set((2, ...), [1, 2])
-    with pytest.raises(IndexError):
-        matrix.set((slice(None), slice(1)), [1, 2])
+    with pytest.raises(ValueError, match='slice step cannot be zero'):
+        matrix.set(np.s_[:, ::0], 1)
     with pytest.raises(ld.LadduError, match=r'vector\[2\]'):
         matrix.set((0, ...), ld.ones(3))
     with pytest.raises(ld.LadduError, match='expected scalar'):
@@ -181,13 +181,67 @@ def test_set_rejects_invalid_indices_and_shapes() -> None:
     assert_expression(matrix, np.eye(2))
 
 
+def test_numpy_style_matrix_indexing() -> None:
+    expected = np.arange(20).reshape(4, 5)
+    matrix = ld.matrix(expected.tolist())
+    for index in (1, np.s_[1:3], np.s_[::-2, 1::2], np.s_[1, -2::-2], np.s_[:3:2, -1]):
+        assert_expression(matrix[index], expected[index])
+    assert_expression(matrix[1, -1, ...], expected[1, -1, ...])
+    assert_expression(matrix[..., 1:2], expected[..., 1:2])
+    assert_expression(matrix[2:1, :], expected[2:1, :])
+    empty = matrix[:, :0]
+    assert_expression(empty.H, expected[:, :0].T)
+    np.testing.assert_equal(ld.Expr.from_json((empty + 1).to_json()).shape, (4, 0))
+
+
+def test_numpy_style_vector_indexing_and_set() -> None:
+    expected = np.arange(5)
+    vector = ld.vector(expected.tolist())
+    for index in (np.s_[1:3], np.s_[::-2], np.s_[10:], (slice(2, -1),), ...):
+        assert_expression(vector[index], expected[index])
+    changed = vector.set(np.s_[::-2], [6, 7, 8])
+    expected[::-2] = [6, 7, 8]
+    assert_expression(changed, expected)
+    changed = changed.set(np.s_[1:3], 9)
+    expected[1:3] = 9
+    assert_expression(changed.set(np.s_[7:], 100), expected)
+
+
+def test_numpy_style_matrix_set() -> None:
+    original = np.arange(20).reshape(4, 5)
+    expected = original.copy()
+    matrix = ld.matrix(original.tolist())
+    index = np.s_[::-2, 1::2]
+    values = [[10, 11], [12, 13]]
+    changed = matrix.set(index, values)
+    expected[index] = values
+    assert_expression(changed, expected)
+    changed = changed.set(np.s_[1:3, :2], changed[np.s_[:2, :2]])
+    expected[1:3, :2] = expected[:2, :2].copy()
+    changed = changed.set(np.s_[:2, 2:4], np.full((2, 2), 20))
+    expected[:2, 2:4] = 20
+    changed = changed.set(np.s_[::2, -1], 25)
+    expected[::2, -1] = 25
+    assert_expression(changed, expected)
+    assert_expression(matrix, original)
+
+    with pytest.raises(ld.LadduError, match='expected matrix'):
+        matrix.set(np.s_[::2, 1::2], ld.ones((2, 1)))
+    with pytest.raises(ld.LadduError, match='expected matrix'):
+        matrix.set(np.s_[:0, :], np.empty((0, 2)))
+    with pytest.raises(ValueError, match='must have rank 1'):
+        matrix.set(np.s_[:, 0], np.empty((4, 1)))
+    with pytest.raises(IndexError, match='only one ellipsis'):
+        matrix.set((..., ...), 0)
+
+
 def test_invalid_indices_and_shapes() -> None:
     a = ld.ones((2, 3))
     v = ld.ones(2)
     with pytest.raises(IndexError):
         _ = a[2, :]
-    with pytest.raises(IndexError):
-        _ = a[:, 1:]
+    with pytest.raises(IndexError, match='too many indices'):
+        _ = a[:, 1:, 0]
     with pytest.raises(IndexError):
         _ = v[-3]
     with pytest.raises(ld.LadduError, match='cannot reshape'):

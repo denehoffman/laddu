@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use num::complex::Complex64;
+use numpy::{PyUntypedArray, PyUntypedArrayMethods};
 use pyo3::{
     class::basic::CompareOp,
     exceptions::{PyIndexError, PyTypeError, PyValueError},
@@ -10,11 +11,11 @@ use pyo3::{
 
 use laddu_expr::parameters::Parameter;
 use laddu_expr::{
-    Expr, ExprShape, acos as expr_acos, atan2 as expr_atan2, block as expr_block, cis as expr_cis,
-    complex as expr_complex, concatenate as expr_concatenate, diag as expr_diag, dot as expr_dot,
-    event_scalar, eye as expr_eye, matmul as expr_matmul, matrix_from_flat, matvec as expr_matvec,
-    ones as expr_ones, polar_complex as expr_polar_complex, solve as expr_solve,
-    stack as expr_stack, vector as expr_vector, zeros as expr_zeros,
+    Expr, ExprIndex, ExprShape, acos as expr_acos, atan2 as expr_atan2, block as expr_block,
+    cis as expr_cis, complex as expr_complex, concatenate as expr_concatenate, diag as expr_diag,
+    dot as expr_dot, event_scalar, eye as expr_eye, matmul as expr_matmul, matrix_from_flat,
+    matvec as expr_matvec, ones as expr_ones, polar_complex as expr_polar_complex,
+    solve as expr_solve, stack as expr_stack, vector as expr_vector, zeros as expr_zeros,
 };
 
 use super::query::PyPredicate;
@@ -137,79 +138,102 @@ fn resolve_index(index: isize, len: usize) -> PyResult<usize> {
     )))
 }
 
-fn selects_full_axis(index: &Bound<'_, PyAny>, len: usize) -> PyResult<bool> {
-    let Ok(slice) = index.cast::<PySlice>() else {
-        return Ok(index.is_instance_of::<PyEllipsis>());
-    };
-    let indices = slice.indices(isize::try_from(len).map_err(to_py_err)?)?;
-    if indices.start == 0 && indices.stop == len as isize && indices.step == 1 {
-        Ok(true)
-    } else {
-        Err(PyIndexError::new_err(
-            "matrix indexing supports only full row or column slices",
-        ))
-    }
-}
-
-enum ExprIndex {
-    Component(usize),
-    Element(usize, usize),
-    Row(usize),
-    Col(usize),
-}
-
-impl ExprIndex {
-    fn parse(expr: &Expr, index: &Bound<'_, PyAny>) -> PyResult<Self> {
-        match expr.shape().map_err(to_py_err)? {
-            ExprShape::Vector { len } => Ok(Self::Component(resolve_index(index.extract()?, len)?)),
-            ExprShape::Matrix { rows, cols } => {
-                let (row, col) = index.extract::<(Bound<'_, PyAny>, Bound<'_, PyAny>)>()?;
-                if selects_full_axis(&col, cols)? {
-                    return Ok(Self::Row(resolve_index(row.extract()?, rows)?));
-                }
-                if selects_full_axis(&row, rows)? {
-                    return Ok(Self::Col(resolve_index(col.extract()?, cols)?));
-                }
-                Ok(Self::Element(
-                    resolve_index(row.extract()?, rows)?,
-                    resolve_index(col.extract()?, cols)?,
-                ))
-            }
-            ExprShape::Scalar => Err(PyTypeError::new_err(
+fn extract_indices(expr: &Expr, index: &Bound<'_, PyAny>) -> PyResult<Vec<ExprIndex>> {
+    let shape = match expr.shape().map_err(to_py_err)? {
+        ExprShape::Vector { len } => vec![len],
+        ExprShape::Matrix { rows, cols } => vec![rows, cols],
+        ExprShape::Scalar => {
+            return Err(PyTypeError::new_err(
                 "a scalar expression cannot be indexed",
-            )),
+            ));
+        }
+    };
+    let keys: Vec<_> = match index.cast::<PyTuple>() {
+        Ok(tuple) => tuple.iter().collect(),
+        Err(_) => vec![index.clone()],
+    };
+    let ellipses = keys
+        .iter()
+        .filter(|key| key.is_instance_of::<PyEllipsis>())
+        .count();
+    if ellipses > 1 {
+        return Err(PyIndexError::new_err(
+            "an index can contain only one ellipsis",
+        ));
+    }
+    let full_axes = shape
+        .len()
+        .checked_sub(keys.len() - ellipses)
+        .ok_or_else(|| PyIndexError::new_err("too many indices for expression"))?;
+    let mut indices = Vec::with_capacity(shape.len());
+    for key in keys {
+        let axis = indices.len();
+        if key.is_instance_of::<PyEllipsis>() {
+            indices.extend(
+                shape[axis..axis + full_axes]
+                    .iter()
+                    .copied()
+                    .map(ExprIndex::full),
+            );
+        } else if let Ok(slice) = key.cast::<PySlice>() {
+            let slice = slice.indices(isize::try_from(shape[axis]).map_err(to_py_err)?)?;
+            indices.push(ExprIndex::Slice {
+                start: slice.start.max(0) as usize,
+                len: slice.slicelength,
+                step: slice.step,
+            });
+        } else {
+            indices.push(ExprIndex::Index(resolve_index(
+                key.extract()?,
+                shape[axis],
+            )?));
         }
     }
+    indices.extend(shape[indices.len()..].iter().copied().map(ExprIndex::full));
+    Ok(indices)
+}
 
-    fn get(self, expr: &Expr) -> PyResult<PyExpr> {
-        match self {
-            Self::Component(i) => Ok(expr.component(i).into()),
-            Self::Element(i, j) => Ok(expr.matrix_element(i, j).into()),
-            Self::Row(i) => expr.row(i).map(PyExpr::from).map_err(to_py_err),
-            Self::Col(j) => expr.col(j).map(PyExpr::from).map_err(to_py_err),
-        }
+fn extract_replacement(value: &Bound<'_, PyAny>, indices: &[ExprIndex]) -> PyResult<Expr> {
+    if value.is_instance_of::<PyExpr>() {
+        return extract_expr(value);
     }
-
-    fn replace(self, expr: &Expr, value: &Bound<'_, PyAny>) -> PyResult<Expr> {
-        let value =
-            if matches!(self, Self::Row(_) | Self::Col(_)) && !value.is_instance_of::<PyExpr>() {
-                let values = value.extract::<Vec<Bound<'_, PyAny>>>()?;
-                expr_vector(
-                    values
-                        .iter()
-                        .map(extract_expr)
-                        .collect::<PyResult<Vec<_>>>()?,
-                )
-            } else {
-                extract_expr(value)?
-            };
-        match self {
-            Self::Component(i) => expr.with_component(i, value),
-            Self::Element(i, j) => expr.with_element(i, j, value),
-            Self::Row(i) => expr.with_row(i, &value),
-            Self::Col(j) => expr.with_col(j, &value),
+    let rank = indices
+        .iter()
+        .filter(|index| matches!(index, ExprIndex::Slice { .. }))
+        .count();
+    let mut array_cols = None;
+    if let Ok(array) = value.cast::<PyUntypedArray>() {
+        let dimensions = array.shape();
+        if dimensions.is_empty() {
+            return extract_expr(value);
         }
-        .map_err(to_py_err)
+        if dimensions.len() != rank {
+            return Err(PyValueError::new_err(format!(
+                "replacement array must have rank {rank}, got {}",
+                dimensions.len()
+            )));
+        }
+        array_cols = dimensions.get(1).copied();
+    }
+    if rank == 0 {
+        return extract_expr(value);
+    }
+    let Ok(entries) = value.extract::<Vec<Bound<'_, PyAny>>>() else {
+        return extract_expr(value);
+    };
+    if let [ExprIndex::Slice { .. }, ExprIndex::Slice { len: cols, .. }] = indices {
+        let rows = entries
+            .iter()
+            .map(|row| row.extract::<Vec<Bound<'_, PyAny>>>())
+            .collect::<PyResult<Vec<_>>>()?;
+        extract_matrix_rows(&rows, array_cols.unwrap_or(*cols))
+    } else {
+        Ok(expr_vector(
+            entries
+                .iter()
+                .map(extract_expr)
+                .collect::<PyResult<Vec<_>>>()?,
+        ))
     }
 }
 
@@ -427,24 +451,31 @@ impl PyExpr {
         Ok(PyPredicate { inner })
     }
 
-    /// Select a vector component, matrix element, or full matrix row or column.
+    /// Select elements with integers, slices, or an ellipsis.
     fn __getitem__(&self, index: &Bound<'_, PyAny>) -> PyResult<Self> {
-        ExprIndex::parse(&self.inner, index)?.get(&self.inner)
+        let indices = extract_indices(&self.inner, index)?;
+        self.inner
+            .select(&indices)
+            .map(Self::from)
+            .map_err(to_py_err)
     }
 
-    /// Return a new expression with the indexed component, entry, row, or column replaced.
+    /// Return a new expression with the selected entries replaced.
     ///
-    /// Use ``(i, ...)`` for a full row or ``(..., j)`` for a full column.
-    /// A row or column replacement accepts a matching vector expression or a sequence
-    /// of scalar entries. Element replacement accepts a scalar expression or number.
+    /// The index follows the same rules as bracket indexing. Use ``numpy.s_[...]``
+    /// to write slice syntax. A scalar fills the selection. A vector or matrix
+    /// expression, NumPy array, or sequence of entries must match its shape.
     #[pyo3(signature = (
-        index: "int | tuple[object, object]",
-        value: "Expr | complex | Sequence[Expr | complex]"
+        index: "object",
+        value: "Expr | complex | Sequence[Expr | complex] | Sequence[Sequence[Expr | complex]] | numpy.typing.NDArray"
     ))]
     fn set(&self, index: &Bound<'_, PyAny>, value: &Bound<'_, PyAny>) -> PyResult<Self> {
-        Ok(ExprIndex::parse(&self.inner, index)?
-            .replace(&self.inner, value)?
-            .into())
+        let indices = extract_indices(&self.inner, index)?;
+        let value = extract_replacement(value, &indices)?;
+        self.inner
+            .with_selection(&indices, &value)
+            .map(Self::from)
+            .map_err(to_py_err)
     }
 
     #[pyo3(signature = (row, col))]
@@ -1364,8 +1395,12 @@ pub fn vector(elements: Vec<Bound<'_, PyAny>>) -> PyResult<PyExpr> {
 /// TypeError
 ///     If rows have unequal lengths or an element cannot be converted.
 pub fn matrix(elements: Vec<Vec<Bound<'_, PyAny>>>) -> PyResult<PyExpr> {
+    extract_matrix_rows(&elements, 0).map(PyExpr::from)
+}
+
+fn extract_matrix_rows(elements: &[Vec<Bound<'_, PyAny>>], empty_cols: usize) -> PyResult<Expr> {
     let rows = elements.len();
-    let cols = elements.first().map_or(0, Vec::len);
+    let cols = elements.first().map_or(empty_cols, Vec::len);
     if elements.iter().any(|row| row.len() != cols) {
         return Err(PyTypeError::new_err("matrix rows must have equal length"));
     }
@@ -1374,9 +1409,7 @@ pub fn matrix(elements: Vec<Vec<Bound<'_, PyAny>>>) -> PyResult<PyExpr> {
         .flatten()
         .map(extract_expr)
         .collect::<PyResult<Vec<_>>>()?;
-    matrix_from_flat(rows, cols, flat)
-        .map(PyExpr::from)
-        .map_err(to_py_err)
+    matrix_from_flat(rows, cols, flat).map_err(to_py_err)
 }
 
 #[pyfunction]
