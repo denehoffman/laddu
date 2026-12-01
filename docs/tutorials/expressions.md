@@ -140,7 +140,7 @@ powers use linear solves.
 `ld.eye(n)` builds an identity matrix, `ld.diag(v)` builds a diagonal
 matrix, and `ld.zeros(shape)` and `ld.ones(shape)` build filled expressions.
 An integer shape gives a vector length, a pair gives matrix dimensions,
-and an empty tuple gives a scalar. Matrix dimensions are positive.
+and an empty tuple gives a scalar.
 `ld.stack` adds an axis and `ld.concatenate` joins along an existing axis.
 `ld.block` takes a nested sequence of block rows.
 
@@ -150,16 +150,25 @@ subsystem. Pass a sequence of axes to trace out several subsystems. The
 result keeps the remaining axes in their original order. Tracing out all
 subsystems produces a 1-by-1 matrix.
 
-Use `set(index, value)` to return a new expression with an entry, row, or
-column replaced. In a matrix index tuple, `...` selects a whole axis.
+Use integer indices and slices to select entries, rows, columns, or
+submatrices. Integer indices remove an axis. Slices keep their axes,
+including when they select zero entries. Negative indices, strides, and
+`...` follow Python indexing conventions.
+
+`set(index, value)` accepts the same indices and returns a new expression.
+Use `numpy.s_` to write slices inside the method call. A scalar fills the
+selected region, and array values must match its shape.
 
 ```python
-A = ld.zeros((2, 3))
-A = A.set((0, 1), ld.Expr(4))
-A = A.set((1, ...), ld.vector([1, 2, 3]))
-A = A.set((..., -1), [5, 6])
+import numpy as np
 
-v = ld.zeros(3).set(-1, 2j)
+A = ld.zeros((3, 4))
+A = A.set((0, 1), ld.Expr(4))
+A = A.set(np.s_[1:3, :2], [[1, 2], [3, 4]])
+A = A.set(np.s_[:, -1], 5)
+corner = A[1:3, :2]
+
+v = ld.zeros(4).set(np.s_[1:3], [2j, 3])
 ```
 
 ### Execution settings

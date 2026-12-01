@@ -49,10 +49,11 @@ pub use laddu_expr::parameter;
 pub use laddu_expr::parameters::{Parameter, ParameterUpdate};
 pub use laddu_expr::{
     BinaryOp, ColorPreset, ComponentIndex, DisplayColor, Expr, ExprGraph, ExprGraphDotDisplay,
-    ExprGraphTreeDisplay, ExprId, ExprMetadata, ExprNode, ExprNodeKind, ExprShape, ExprShapeError,
-    ExprSourceKind, NodeSelector, NodeStyle, NodeStyleRule, P4Component, UnaryOp, acos, atan2,
-    block, cis, complex, concatenate, diag, dot, event_p4_component, event_scalar, eye, matmul,
-    matrix, matrix_from_flat, matvec, ones, polar_complex, solve, stack, vector, zeros,
+    ExprGraphTreeDisplay, ExprId, ExprIndex, ExprMetadata, ExprNode, ExprNodeKind, ExprShape,
+    ExprShapeError, ExprSourceKind, NodeSelector, NodeStyle, NodeStyleRule, P4Component, UnaryOp,
+    acos, atan2, block, cis, complex, concatenate, diag, dot, event_p4_component, event_scalar,
+    eye, matmul, matrix, matrix_from_flat, matvec, ones, polar_complex, solve, stack, vector,
+    zeros,
 };
 pub use laddu_runtime::{
     BinSpec, Comparison, DatasetBin, DatasetExprExt, DeviceIdentity, IntervalClosure, MemoryBudget,
@@ -114,7 +115,7 @@ pub mod prelude {
     };
     pub use laddu_expr::{
         BinaryOp, ColorPreset, ComponentIndex, DisplayColor, Expr, ExprGraph, ExprGraphDotDisplay,
-        ExprGraphTreeDisplay, ExprId, ExprMetadata, ExprNode, ExprNodeKind, ExprShape,
+        ExprGraphTreeDisplay, ExprId, ExprIndex, ExprMetadata, ExprNode, ExprNodeKind, ExprShape,
         ExprShapeError, ExprSourceKind, NodeSelector, NodeStyle, NodeStyleRule, P4Component,
         UnaryOp, acos, atan2, block, cis, complex, concatenate, diag, dot, event_p4_component,
         event_scalar, eye, matmul, matrix, matrix_from_flat, matvec, ones, polar_complex, solve,

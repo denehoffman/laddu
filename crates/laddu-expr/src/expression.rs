@@ -9,7 +9,7 @@ use num::complex::Complex64;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ExprGraphError, ExprShapeError, ParamError, ParamResult,
+    ExprGraphError, ExprIndex, ExprShapeError, ParamError, ParamResult,
     parameters::{InitialSpec, ParamState, Parameter, ParameterUpdate},
 };
 
@@ -1272,10 +1272,8 @@ impl Expr {
         {
             ExprShape::Scalar => Expr::from(0.0),
             ExprShape::Vector { len } => vector((0..len).map(|_| Expr::from(0.0))),
-            ExprShape::Matrix { rows, cols } => {
-                matrix_from_flat(rows, cols, (0..rows * cols).map(|_| Expr::from(0.0)))
-                    .expect("zero matrix dimensions match")
-            }
+            ExprShape::Matrix { rows, cols } => matrix_with(rows, cols, |_, _| Expr::from(0.0))
+                .expect("zero matrix dimensions match"),
         }
     }
 
@@ -1298,13 +1296,10 @@ impl Expr {
             Ok(ExprShape::Vector { len }) => {
                 vector((0..len).map(|index| self.component(index).conj()))
             }
-            Ok(ExprShape::Matrix { rows, cols }) => matrix_from_flat(
-                rows,
-                cols,
-                (0..rows)
-                    .flat_map(|row| (0..cols).map(move |col| self.matrix_element(row, col).conj())),
-            )
-            .expect("conjugating a valid matrix preserves its dimensions"),
+            Ok(ExprShape::Matrix { rows, cols }) => {
+                matrix_with(rows, cols, |row, col| self.matrix_element(row, col).conj())
+                    .expect("conjugating a valid matrix preserves its dimensions")
+            }
             _ => unary(UnaryOp::Conj, self),
         }
     }
@@ -1383,20 +1378,9 @@ impl Expr {
         index: usize,
         value: impl Into<Self>,
     ) -> Result<Self, ExprShapeError> {
-        let len = crate::linear_algebra::vector_len(self, "with_component")?;
-        check_replacement_index(index, len, "with_component")?;
         let value = value.into();
         value.expect_shape("with_component", ExprShape::Scalar)?;
-        let result = vector((0..len).map(|i| {
-            if i == index {
-                value.clone()
-            } else if let DagNodeKind::Vector { elements } = &self.node.kind {
-                elements[i].clone()
-            } else {
-                self.component(i)
-            }
-        }));
-        Ok(self.copy_annotations_to(result))
+        self.with_selection(&[ExprIndex::Index(index)], &value)
     }
 
     /// Return a matrix with one entry replaced by a scalar expression.
@@ -1409,14 +1393,9 @@ impl Expr {
         col: usize,
         value: impl Into<Self>,
     ) -> Result<Self, ExprShapeError> {
-        let (rows, cols) = crate::linear_algebra::matrix_dims(self, "with_element")?;
-        check_replacement_index(row, rows, "with_element")?;
-        check_replacement_index(col, cols, "with_element")?;
         let value = value.into();
         value.expect_shape("with_element", ExprShape::Scalar)?;
-        self.replace_matrix_entries(rows, cols, |i, j| {
-            (i == row && j == col).then(|| value.clone())
-        })
+        self.with_selection(&[ExprIndex::Index(row), ExprIndex::Index(col)], &value)
     }
 
     /// Return a matrix with one row replaced by a vector of matching length.
@@ -1424,10 +1403,9 @@ impl Expr {
     /// # Errors
     /// Returns an error for incompatible shapes or a row outside the matrix.
     pub fn with_row(&self, row: usize, value: &Self) -> Result<Self, ExprShapeError> {
-        let (rows, cols) = crate::linear_algebra::matrix_dims(self, "with_row")?;
-        check_replacement_index(row, rows, "with_row")?;
+        let (_, cols) = crate::linear_algebra::matrix_dims(self, "with_row")?;
         value.expect_shape("with_row", ExprShape::Vector { len: cols })?;
-        self.replace_matrix_entries(rows, cols, |i, j| (i == row).then(|| value.vector_entry(j)))
+        self.with_selection(&[ExprIndex::Index(row), ExprIndex::full(cols)], value)
     }
 
     /// Return a matrix with one column replaced by a vector of matching length.
@@ -1435,25 +1413,49 @@ impl Expr {
     /// # Errors
     /// Returns an error for incompatible shapes or a column outside the matrix.
     pub fn with_col(&self, col: usize, value: &Self) -> Result<Self, ExprShapeError> {
-        let (rows, cols) = crate::linear_algebra::matrix_dims(self, "with_col")?;
-        check_replacement_index(col, cols, "with_col")?;
+        let (rows, _) = crate::linear_algebra::matrix_dims(self, "with_col")?;
         value.expect_shape("with_col", ExprShape::Vector { len: rows })?;
-        self.replace_matrix_entries(rows, cols, |i, j| (j == col).then(|| value.vector_entry(i)))
+        self.with_selection(&[ExprIndex::full(rows), ExprIndex::Index(col)], value)
     }
 
-    fn vector_entry(&self, index: usize) -> Self {
-        // A replacement vector's annotations must still apply to its selected components.
-        match &self.node.kind {
-            DagNodeKind::Vector { elements }
-                if self.node.metadata.name.is_none() && self.node.metadata.tags.is_empty() =>
-            {
-                elements[index].clone()
-            }
-            _ => self.component(index),
+    pub(crate) fn tensor_entry(&self, shape: ExprShape, index: usize) -> Self {
+        // Keep a replacement tensor's annotations on any extracted entries.
+        if self.node.metadata.name.is_none()
+            && self.node.metadata.tags.is_empty()
+            && let Some(entry) = self.stored_tensor_entry(index)
+        {
+            return entry.clone();
+        }
+        match shape {
+            ExprShape::Vector { .. } => self.component(index),
+            ExprShape::Matrix { cols, .. } => self.matrix_element(index / cols, index % cols),
+            ExprShape::Scalar => unreachable!("tensor entries require a vector or matrix"),
         }
     }
 
-    fn replace_matrix_entries(
+    fn stored_tensor_entry(&self, index: usize) -> Option<&Self> {
+        match &self.node.kind {
+            DagNodeKind::Vector { elements } | DagNodeKind::Matrix { elements, .. } => {
+                Some(&elements[index])
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn replace_vector_entries(
+        &self,
+        len: usize,
+        replace: impl Fn(usize) -> Option<Self>,
+    ) -> Self {
+        let result = vector((0..len).map(|i| {
+            replace(i)
+                .or_else(|| self.stored_tensor_entry(i).cloned())
+                .unwrap_or_else(|| self.component(i))
+        }));
+        self.copy_annotations_to(result)
+    }
+
+    pub(crate) fn replace_matrix_entries(
         &self,
         rows: usize,
         cols: usize,
@@ -1465,10 +1467,9 @@ impl Expr {
         let elements = (0..len)
             .map(|index| {
                 let (i, j) = (index / cols, index % cols);
-                replacer(i, j).unwrap_or_else(|| match &self.node.kind {
-                    DagNodeKind::Matrix { elements, .. } => elements[index].clone(),
-                    _ => self.matrix_element(i, j),
-                })
+                replacer(i, j)
+                    .or_else(|| self.stored_tensor_entry(index).cloned())
+                    .unwrap_or_else(|| self.matrix_element(i, j))
             })
             .collect();
         Ok(self.copy_annotations_to(Self::new(DagNodeKind::Matrix {
@@ -1678,20 +1679,6 @@ impl Expr {
             node: Arc::new(node),
         }
     }
-}
-
-fn check_replacement_index(
-    index: usize,
-    len: usize,
-    operation: &'static str,
-) -> Result<(), ExprShapeError> {
-    if index >= len {
-        return Err(ExprShapeError::new(
-            operation,
-            format!("index {index} is out of bounds for axis of length {len}"),
-        ));
-    }
-    Ok(())
 }
 
 impl Serialize for Expr {
@@ -2209,9 +2196,8 @@ where
 ///
 /// # Errors
 ///
-/// Returns [`ExprShapeError`] when either dimension is zero, the dimension
-/// product overflows, the element count differs from `rows * cols`, or an
-/// element is not scalar-valued.
+/// Returns [`ExprShapeError`] when the dimension product overflows, the element
+/// count differs from `rows * cols`, or an element is not scalar-valued.
 pub fn matrix_from_flat<E>(
     rows: usize,
     cols: usize,
@@ -2221,12 +2207,6 @@ where
     E: Into<Expr>,
     Expr: From<E>,
 {
-    if rows == 0 || cols == 0 {
-        return Err(ExprShapeError::new(
-            "matrix constructor",
-            format!("matrix dimensions must be nonzero, got {rows}x{cols}"),
-        ));
-    }
     let expected = rows.checked_mul(cols).ok_or_else(|| {
         ExprShapeError::new("matrix constructor", "row/column product overflowed")
     })?;
@@ -2248,6 +2228,17 @@ where
         cols,
         elements,
     }))
+}
+
+pub(crate) fn matrix_with(
+    rows: usize,
+    cols: usize,
+    element: impl Fn(usize, usize) -> Expr,
+) -> Result<Expr, ExprShapeError> {
+    let len = rows.checked_mul(cols).ok_or_else(|| {
+        ExprShapeError::new("matrix constructor", "row/column product overflowed")
+    })?;
+    matrix_from_flat(rows, cols, (0..len).map(|i| element(i / cols, i % cols)))
 }
 
 /// Constructs a matrix-matrix multiplication expression.
@@ -2340,24 +2331,14 @@ fn lower_tensor_scalar(op: BinaryOp, tensor: Expr, scalar: Expr, scalar_on_left:
             });
             vector(elements)
         }
-        ExprShape::Matrix { rows, cols } => {
-            let elements = (0..rows).flat_map(|row| {
-                (0..cols).map({
-                    let element = &element;
-                    let tensor = &tensor;
-                    move |col| {
-                        let value = match &tensor.node.kind {
-                            DagNodeKind::Matrix { elements, .. } => {
-                                elements[row * cols + col].clone()
-                            }
-                            _ => tensor.matrix_element(row, col),
-                        };
-                        element(value)
-                    }
-                })
-            });
-            matrix_from_flat(rows, cols, elements).expect("tensor-scalar matrix shape is valid")
-        }
+        ExprShape::Matrix { rows, cols } => matrix_with(rows, cols, |row, col| {
+            let value = match &tensor.node.kind {
+                DagNodeKind::Matrix { elements, .. } => elements[row * cols + col].clone(),
+                _ => tensor.matrix_element(row, col),
+            };
+            element(value)
+        })
+        .expect("tensor-scalar matrix shape is valid"),
         ExprShape::Scalar => unreachable!("tensor-scalar input is a tensor"),
     }
 }

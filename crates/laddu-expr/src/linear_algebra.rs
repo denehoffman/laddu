@@ -1,10 +1,11 @@
 use std::ops::Range;
 
 use crate::{
-    Expr, ExprShape, ExprShapeError, dot, matmul, matrix_from_flat, matvec, solve, vector,
+    Expr, ExprShape, ExprShapeError, dot, expression::matrix_with, matmul, matrix_from_flat,
+    matvec, solve, vector,
 };
 
-pub(crate) fn vector_len(expr: &Expr, operation: &'static str) -> Result<usize, ExprShapeError> {
+fn vector_len(expr: &Expr, operation: &'static str) -> Result<usize, ExprShapeError> {
     match expr.shape()? {
         ExprShape::Vector { len } => Ok(len),
         shape => Err(ExprShapeError::new(
@@ -36,19 +37,6 @@ fn square_size(expr: &Expr, operation: &'static str) -> Result<usize, ExprShapeE
         ));
     }
     Ok(rows)
-}
-
-fn matrix_with(
-    rows: usize,
-    cols: usize,
-    element: impl Fn(usize, usize) -> Expr,
-) -> Result<Expr, ExprShapeError> {
-    let element = &element;
-    matrix_from_flat(
-        rows,
-        cols,
-        (0..rows).flat_map(|i| (0..cols).map(move |j| element(i, j))),
-    )
 }
 
 pub(crate) fn sum(range: Range<usize>, element: &impl Fn(usize) -> Expr) -> Expr {
@@ -182,7 +170,7 @@ impl Expr {
     /// Compute the outer product of two vectors without conjugation.
     ///
     /// # Errors
-    /// Returns an error if either operand is not a nonempty vector.
+    /// Returns an error if either operand is not a vector or the size overflows.
     pub fn outer(&self, other: &Self) -> Result<Self, ExprShapeError> {
         let rows = vector_len(self, "outer")?;
         let cols = vector_len(other, "outer")?;
@@ -231,7 +219,7 @@ impl Expr {
     /// Form the outer product with this vector's conjugate.
     ///
     /// # Errors
-    /// Returns an error if the expression is not a nonempty vector.
+    /// Returns an error if the expression is not a vector or the size overflows.
     pub fn projector(&self) -> Result<Self, ExprShapeError> {
         vector_len(self, "projector")?;
         self.outer(&self.conj())
@@ -472,7 +460,7 @@ fn element_count(shape: ExprShape, operation: &'static str) -> Result<usize, Exp
 /// Build an identity matrix of size `n`.
 ///
 /// # Errors
-/// Returns an error if `n` is zero or the size overflows.
+/// Returns an error if the size overflows.
 pub fn eye(n: usize) -> Result<Expr, ExprShapeError> {
     matrix_with(n, n, |i, j| f64::from(i == j).into())
 }
@@ -505,7 +493,7 @@ fn filled(shape: ExprShape, value: f64) -> Result<Expr, ExprShapeError> {
 /// Build a diagonal matrix from a vector.
 ///
 /// # Errors
-/// Returns an error if the input is not a nonempty vector or the size overflows.
+/// Returns an error if the input is not a vector or the size overflows.
 pub fn diag(v: &Expr) -> Result<Expr, ExprShapeError> {
     let n = vector_len(v, "diag")?;
     matrix_with(
