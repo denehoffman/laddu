@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.30.3](https://github.com/denehoffman/laddu/compare/v0.30.2...v0.30.3) (2026-12-01)
+
+
+### Features
+
+* Add symbolic linear algebra helpers ([662d2b5](https://github.com/denehoffman/laddu/commit/662d2b5d84c6b99379d9ee9c778b9ca16efc4b78))
+* Add symbolic matrix and vector updates ([97b8dd3](https://github.com/denehoffman/laddu/commit/97b8dd30e94d334ced4164747136b932da1f7af3))
+* Support NumPy-style expression slicing ([1ca421b](https://github.com/denehoffman/laddu/commit/1ca421ba80250f632a252c10f4d4214449cd9c9b))
+
 ## [0.30.2](https://github.com/denehoffman/laddu/compare/v0.30.1...v0.30.2) (2026-11-26)
 
 
