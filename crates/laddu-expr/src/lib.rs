@@ -5,10 +5,12 @@
 
 mod error;
 mod expression;
+mod linear_algebra;
 /// Parameter definitions, layouts, registries, and concrete values.
 pub mod parameters;
 mod visualization;
 
 pub use error::{ExprError, ExprGraphError, ExprResult, ExprShapeError, ParamError, ParamResult};
 pub use expression::*;
+pub use linear_algebra::{block, concatenate, diag, eye, ones, stack, zeros};
 pub use visualization::*;
