@@ -1,11 +1,7 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::LazyLock};
 
 use laddu_physics::quantum::{ExternalId, ParticleProperties, ParticlePropertiesPatch};
-use pyo3::{
-    exceptions::PyValueError,
-    prelude::*,
-    types::{PyAny, PyModule},
-};
+use pyo3::{exceptions::PyValueError, inspect::PyStaticExpr, prelude::*, types::PyAny};
 
 use super::{
     error::to_py_err,
@@ -478,89 +474,102 @@ impl PyParticle {
     }
 }
 
-#[pymodule(submodule)]
-/// Built-in particle definitions, including Standard Model hadrons and leptons.
-pub mod particles {
-    use super::*;
+struct BuiltinParticle(&'static LazyLock<ParticleProperties>);
 
-    #[pymodule_init]
-    fn init(module: &Bound<'_, PyModule>) -> PyResult<()> {
-        macro_rules! add_particles {
-            ($($name:ident),+ $(,)?) => {$({
-                module.add(
-                    stringify!($name),
-                    Py::new(module.py(), PyParticle::from((*laddu_physics::quantum::builtin::$name).clone()))?,
-                )?;
-            })+};
-        }
-        add_particles!(
-            PHOTON,
-            W_PLUS,
-            W_MINUS,
-            Z_BOSON,
-            HIGGS,
-            ELECTRON,
-            POSITRON,
-            MUON,
-            ANTIMUON,
-            TAU,
-            ANTITAU,
-            ELECTRON_NEUTRINO,
-            ELECTRON_ANTINEUTRINO,
-            MUON_NEUTRINO,
-            MUON_ANTINEUTRINO,
-            TAU_NEUTRINO,
-            TAU_ANTINEUTRINO,
-            PI_PLUS,
-            PI_MINUS,
-            PI_ZERO,
-            K_PLUS,
-            K_MINUS,
-            K_ZERO,
-            K_ZERO_BAR,
-            K_SHORT,
-            K_LONG,
-            ETA,
-            ETA_PRIME,
-            RHO_PLUS,
-            RHO_MINUS,
-            RHO_ZERO,
-            OMEGA,
-            PHI,
-            J_PSI,
-            D_PLUS,
-            D_MINUS,
-            D_ZERO,
-            D_ZERO_BAR,
-            D_S_PLUS,
-            D_S_MINUS,
-            B_PLUS,
-            B_MINUS,
-            B_ZERO,
-            B_ZERO_BAR,
-            B_S_ZERO,
-            B_S_ZERO_BAR,
-            PROTON,
-            ANTIPROTON,
-            NEUTRON,
-            ANTINEUTRON,
-            LAMBDA,
-            ANTILAMBDA,
-            SIGMA_PLUS,
-            ANTISIGMA_MINUS,
-            SIGMA_ZERO,
-            ANTISIGMA_ZERO,
-            SIGMA_MINUS,
-            ANTISIGMA_PLUS,
-            XI_ZERO,
-            ANTI_XI_ZERO,
-            XI_MINUS,
-            ANTI_XI_PLUS,
-            OMEGA_MINUS,
-            ANTI_OMEGA_PLUS,
-        );
-        Ok(())
+impl<'py> IntoPyObject<'py> for BuiltinParticle {
+    type Target = PyParticle;
+    type Output = Bound<'py, PyParticle>;
+    type Error = PyErr;
+
+    const OUTPUT_TYPE: PyStaticExpr = <PyParticle as IntoPyObject<'py>>::OUTPUT_TYPE;
+
+    fn into_pyobject(self, py: Python<'py>) -> PyResult<Self::Output> {
+        PyParticle::from(LazyLock::force(self.0).clone()).into_pyobject(py)
     }
 }
+
+// Declarative exports let PyO3 generate a typed stub for each particle.
+macro_rules! particle_module {
+    ($($name:ident),+ $(,)?) => {
+        #[pymodule(submodule)]
+        /// Built-in particle definitions, including Standard Model hadrons and leptons.
+        pub mod particles {
+            use super::*;
+            use laddu_physics::quantum::builtin;
+
+            $(
+                #[pymodule_export]
+                const $name: BuiltinParticle = BuiltinParticle(&builtin::$name);
+            )+
+        }
+    };
+}
+
+particle_module!(
+    PHOTON,
+    W_PLUS,
+    W_MINUS,
+    Z_BOSON,
+    HIGGS,
+    ELECTRON,
+    POSITRON,
+    MUON,
+    ANTIMUON,
+    TAU,
+    ANTITAU,
+    ELECTRON_NEUTRINO,
+    ELECTRON_ANTINEUTRINO,
+    MUON_NEUTRINO,
+    MUON_ANTINEUTRINO,
+    TAU_NEUTRINO,
+    TAU_ANTINEUTRINO,
+    PI_PLUS,
+    PI_MINUS,
+    PI_ZERO,
+    K_PLUS,
+    K_MINUS,
+    K_ZERO,
+    K_ZERO_BAR,
+    K_SHORT,
+    K_LONG,
+    ETA,
+    ETA_PRIME,
+    RHO_PLUS,
+    RHO_MINUS,
+    RHO_ZERO,
+    OMEGA,
+    PHI,
+    J_PSI,
+    D_PLUS,
+    D_MINUS,
+    D_ZERO,
+    D_ZERO_BAR,
+    D_S_PLUS,
+    D_S_MINUS,
+    B_PLUS,
+    B_MINUS,
+    B_ZERO,
+    B_ZERO_BAR,
+    B_S_ZERO,
+    B_S_ZERO_BAR,
+    PROTON,
+    ANTIPROTON,
+    NEUTRON,
+    ANTINEUTRON,
+    LAMBDA,
+    ANTILAMBDA,
+    SIGMA_PLUS,
+    ANTISIGMA_MINUS,
+    SIGMA_ZERO,
+    ANTISIGMA_ZERO,
+    SIGMA_MINUS,
+    ANTISIGMA_PLUS,
+    XI_ZERO,
+    ANTI_XI_ZERO,
+    XI_MINUS,
+    ANTI_XI_PLUS,
+    OMEGA_MINUS,
+    ANTI_OMEGA_PLUS,
+);
 
 impl_json_methods!(PyParticle);

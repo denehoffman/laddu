@@ -38,6 +38,68 @@ def decay_generator() -> ld.Generator:
     return ld.Generator(decay_channel())
 
 
+def test_channel_exposes_vertex_and_edge_definitions_after_round_trip() -> None:
+    channel = ld.Channel(
+        'scattering',
+        edges=[
+            ld.Edge(
+                'a',
+                p4='p_a',
+                particle=ld.particles.PROTON,
+                output=False,
+                mass_proposal=ld.MassProposal(0.9, high=1.0),
+                initial_momentum=ld.InitialMomentum.p4([2.0, 0.0, 0.0, 0.0]),
+            ),
+            ld.Edge('b', p4='p_b'),
+            ld.Edge('c', p4='p_c'),
+            ld.Edge('d', p4='p_d'),
+        ],
+        vertices=[
+            ld.Vertex(
+                'prod',
+                incoming=['b', 'a'],
+                outgoing=['d', 'c'],
+                generation=ld.VertexProposal.t_exchange(incoming='a', outgoing='c'),
+            ),
+        ],
+    )
+
+    for candidate in (channel, ld.Channel.from_json(channel.to_json())):
+        prod = candidate.vertex('prod')
+        assert prod.incoming == ['b', 'a']
+        assert prod.outgoing == ['d', 'c']
+        assert isinstance(prod.generation, ld.VertexProposal)
+        assert isinstance(prod.s(), ld.Expr)
+
+        edge = candidate.edge('a')
+        assert edge.name == 'a'
+        assert edge.p4 == 'p_a'
+        assert edge.particle is not None
+        assert edge.particle.ids == ld.particles.PROTON.ids
+        assert edge.output is False
+        assert isinstance(edge.mass_proposal, ld.MassProposal)
+        assert isinstance(edge.initial_momentum, ld.InitialMomentum)
+        assert candidate.edge('b').mass_proposal is None
+        assert candidate.edge('b').initial_momentum is None
+
+        rebuilt = ld.Channel(
+            candidate.name,
+            edges=[candidate.edge(name) for name in candidate.edge_names],
+            vertices=[
+                ld.Vertex(
+                    prod.name,
+                    incoming=prod.incoming,
+                    outgoing=prod.outgoing,
+                    generation=prod.generation,
+                ),
+            ],
+        )
+        assert rebuilt.to_json() == candidate.to_json()
+
+        with pytest.raises(ld.LadduError, match='unknown edge'):
+            candidate.edge('missing')
+
+
 @pytest.mark.parametrize('method', ['weighted', 'unweighted'])
 def test_generated_indices_are_contiguous_output_ordinals(method) -> None:
     generator = decay_generator()

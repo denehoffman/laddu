@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use laddu_physics::channel::{Channel, EdgeP4};
+use laddu_physics::channel::{Channel, Edge, EdgeP4, VertexView};
 use pyo3::{
     exceptions::{PyTypeError, PyValueError},
     prelude::*,
@@ -58,6 +58,27 @@ pub struct PyEdge {
     mass_proposal: Option<PyMassProposal>,
     #[cfg(feature = "generation")]
     initial_momentum: Option<PyInitialMomentum>,
+}
+
+impl From<&Edge> for PyEdge {
+    fn from(edge: &Edge) -> Self {
+        Self {
+            name: edge.name().to_owned(),
+            p4: edge.explicit_p4().cloned(),
+            particle: edge.properties().cloned().map(PyParticle::from),
+            output: edge.is_output(),
+            #[cfg(feature = "generation")]
+            mass_proposal: edge
+                .mass_proposal()
+                .copied()
+                .map(|inner| PyMassProposal { inner }),
+            #[cfg(feature = "generation")]
+            initial_momentum: edge
+                .initial_momentum()
+                .cloned()
+                .map(|inner| PyInitialMomentum { inner }),
+        }
+    }
 }
 
 #[pymethods]
@@ -134,6 +155,20 @@ impl PyEdge {
     fn output(&self) -> bool {
         self.output
     }
+
+    #[cfg(feature = "generation")]
+    #[getter]
+    /// MassProposal or None: Configured mass distribution for generation.
+    fn mass_proposal(&self) -> Option<PyMassProposal> {
+        self.mass_proposal.clone()
+    }
+
+    #[cfg(feature = "generation")]
+    #[getter]
+    /// InitialMomentum or None: Configured initial-state momentum prescription.
+    fn initial_momentum(&self) -> Option<PyInitialMomentum> {
+        self.initial_momentum.clone()
+    }
 }
 
 #[pyclass(name = "Vertex", module = "laddu", frozen, skip_from_py_object)]
@@ -200,6 +235,13 @@ impl PyVertex {
     fn outgoing(&self) -> Vec<String> {
         self.outgoing.clone()
     }
+
+    #[cfg(feature = "generation")]
+    #[getter]
+    /// VertexProposal or None: Configured phase-space proposal for generation.
+    fn generation(&self) -> Option<PyVertexProposal> {
+        self.generation.clone()
+    }
 }
 
 fn validate_vertex_input(name: &str, incoming: &[String], outgoing: &[String]) -> PyResult<()> {
@@ -253,7 +295,7 @@ pub struct PyChannel {
 
 #[pyclass(name = "VertexFrame", module = "laddu", frozen, skip_from_py_object)]
 #[derive(Clone)]
-/// Kinematic expressions evaluated in a vertex center-of-momentum frame.
+/// A vertex definition and its center-of-momentum kinematics.
 ///
 /// Obtain a frame from :meth:`Channel.vertex`; instances cannot be constructed
 /// directly.
@@ -262,12 +304,42 @@ pub struct PyVertexFrame {
     name: String,
 }
 
+impl PyVertexFrame {
+    fn view(&self) -> PyResult<VertexView<'_>> {
+        self.channel.get_vertex(&self.name).map_err(to_py_err)
+    }
+}
+
 #[pymethods]
 impl PyVertexFrame {
     #[getter]
     /// str: Name of the represented vertex.
     fn name(&self) -> &str {
         &self.name
+    }
+
+    #[getter]
+    /// list of str: Incoming edge names in vertex order.
+    fn incoming(&self) -> PyResult<Vec<String>> {
+        Ok(self.view()?.vertex().incoming().to_vec())
+    }
+
+    #[getter]
+    /// list of str: Outgoing edge names in vertex order.
+    fn outgoing(&self) -> PyResult<Vec<String>> {
+        Ok(self.view()?.vertex().outgoing().to_vec())
+    }
+
+    #[cfg(feature = "generation")]
+    #[getter]
+    /// VertexProposal or None: Configured phase-space proposal for generation.
+    fn generation(&self) -> PyResult<Option<PyVertexProposal>> {
+        Ok(self
+            .view()?
+            .vertex()
+            .generation()
+            .cloned()
+            .map(|inner| PyVertexProposal { inner }))
     }
 
     /// Return an edge's three-momentum in this vertex frame.
@@ -283,12 +355,7 @@ impl PyVertexFrame {
     ///     Symbolic three-vector expression.
     fn vec3(&self, edge: &str) -> PyResult<PyVec3> {
         Ok(PyVec3 {
-            inner: self
-                .channel
-                .get_vertex(&self.name)
-                .map_err(to_py_err)?
-                .vec3(edge)
-                .map_err(to_py_err)?,
+            inner: self.view()?.vec3(edge).map_err(to_py_err)?,
         })
     }
 
@@ -298,9 +365,7 @@ impl PyVertexFrame {
     /// orientation after orthogonalization.
     #[pyo3(signature = (edge, *, z_axis, y_hint))]
     fn theta(&self, edge: &str, z_axis: &PyVec3, y_hint: &PyVec3) -> PyResult<PyExpr> {
-        self.channel
-            .get_vertex(&self.name)
-            .map_err(to_py_err)?
+        self.view()?
             .theta(edge, z_axis.inner.clone(), y_hint.inner.clone())
             .map(PyExpr::from)
             .map_err(to_py_err)
@@ -309,9 +374,7 @@ impl PyVertexFrame {
     /// Return the cosine of an edge's polar angle.
     #[pyo3(signature = (edge, *, z_axis, y_hint))]
     fn costheta(&self, edge: &str, z_axis: &PyVec3, y_hint: &PyVec3) -> PyResult<PyExpr> {
-        self.channel
-            .get_vertex(&self.name)
-            .map_err(to_py_err)?
+        self.view()?
             .costheta(edge, z_axis.inner.clone(), y_hint.inner.clone())
             .map(PyExpr::from)
             .map_err(to_py_err)
@@ -320,9 +383,7 @@ impl PyVertexFrame {
     /// Return an edge's azimuthal-angle expression.
     #[pyo3(signature = (edge, *, z_axis, y_hint))]
     fn phi(&self, edge: &str, z_axis: &PyVec3, y_hint: &PyVec3) -> PyResult<PyExpr> {
-        self.channel
-            .get_vertex(&self.name)
-            .map_err(to_py_err)?
+        self.view()?
             .phi(edge, z_axis.inner.clone(), y_hint.inner.clone())
             .map(PyExpr::from)
             .map_err(to_py_err)
@@ -335,9 +396,7 @@ impl PyVertexFrame {
     /// channel : MandelstamChannel
     ///     One of the ``S``, ``T``, or ``U`` channels.
     fn mandelstam(&self, channel: &PyMandelstamChannel) -> PyResult<PyExpr> {
-        self.channel
-            .get_vertex(&self.name)
-            .map_err(to_py_err)?
+        self.view()?
             .mandelstam(channel.inner)
             .map(PyExpr::from)
             .map_err(to_py_err)
@@ -345,32 +404,17 @@ impl PyVertexFrame {
 
     /// Return the Mandelstam-s invariant.
     fn s(&self) -> PyResult<PyExpr> {
-        self.channel
-            .get_vertex(&self.name)
-            .map_err(to_py_err)?
-            .s()
-            .map(PyExpr::from)
-            .map_err(to_py_err)
+        self.view()?.s().map(PyExpr::from).map_err(to_py_err)
     }
 
     /// Return the Mandelstam-t invariant.
     fn t(&self) -> PyResult<PyExpr> {
-        self.channel
-            .get_vertex(&self.name)
-            .map_err(to_py_err)?
-            .t()
-            .map(PyExpr::from)
-            .map_err(to_py_err)
+        self.view()?.t().map(PyExpr::from).map_err(to_py_err)
     }
 
     /// Return the Mandelstam-u invariant.
     fn u(&self) -> PyResult<PyExpr> {
-        self.channel
-            .get_vertex(&self.name)
-            .map_err(to_py_err)?
-            .u()
-            .map(PyExpr::from)
-            .map_err(to_py_err)
+        self.view()?.u().map(PyExpr::from).map_err(to_py_err)
     }
 }
 
@@ -471,6 +515,19 @@ impl PyChannel {
             .collect()
     }
 
+    /// Return a named edge and its configured properties.
+    ///
+    /// Raises
+    /// ------
+    /// LadduError
+    ///     If the edge is unknown.
+    fn edge(&self, name: &str) -> PyResult<PyEdge> {
+        self.inner
+            .get_edge(name)
+            .map(PyEdge::from)
+            .map_err(to_py_err)
+    }
+
     /// Return an edge's explicitly supplied four-momentum source.
     ///
     /// String inputs remain strings across channel construction and JSON round
@@ -478,9 +535,8 @@ impl PyChannel {
     fn edge_p4(&self, py: Python<'_>, name: &str) -> PyResult<Option<Py<PyAny>>> {
         let edge = self
             .inner
-            .edges()
-            .find(|edge| edge.name() == name)
-            .ok_or_else(|| PyValueError::new_err(format!("unknown edge {name:?}")))?;
+            .get_edge(name)
+            .map_err(|_| PyValueError::new_err(format!("unknown edge {name:?}")))?;
         edge.explicit_p4()
             .map(|p4| edge_p4_to_python(p4, py))
             .transpose()
@@ -508,7 +564,7 @@ impl PyChannel {
             .map_err(to_py_err)
     }
 
-    /// Return the center-of-momentum frame for a named vertex.
+    /// Return the incoming and outgoing edges and center-of-momentum frame for a named vertex.
     ///
     /// Raises
     /// ------

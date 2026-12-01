@@ -50,7 +50,7 @@ def main() -> None:
         builder = root / 'builder'
         run('uv', 'venv', str(builder), '--python', python)
         interpreter = str(builder / 'bin/python')
-        run('uv', 'pip', 'install', '--python', interpreter, 'maturin>=1.13,<2')
+        run('uv', 'pip', 'install', '--python', interpreter, 'maturin>=1.16,<2')
         for package, module in PACKAGES.items():
             # MPI is distributed as source and exercised on standard CPython.
             if package == 'laddu-mpi' and python.endswith('t'):
