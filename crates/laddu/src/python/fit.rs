@@ -8,7 +8,7 @@ use std::{
 
 use laddu_fit::{
     AnalysisSnapshot, BoundFitState, FitArtifact, FitEnsembleArtifact, FitError, FitOutcome,
-    FitProblem, MinimizationResult,
+    FitProblem, InformationCriteria, MinimizationResult,
     ganesh::{
         NalgebraProvider, Vector,
         algorithms::{
@@ -52,9 +52,9 @@ use laddu_likelihood::{
 };
 use numpy::{PyArray1, PyArray2};
 use pyo3::{
-    exceptions::PyTypeError,
+    exceptions::{PyOverflowError, PyTypeError, PyValueError},
     prelude::*,
-    types::{PyAny, PyDict},
+    types::{PyAny, PyDict, PyInt},
 };
 
 use super::{
@@ -66,6 +66,76 @@ use super::{
     },
     likelihood::{PyLikelihood, free_values},
 };
+
+#[pyclass(
+    name = "InformationCriteria",
+    module = "laddu",
+    frozen,
+    skip_from_py_object
+)]
+#[derive(Clone, Copy)]
+/// AIC, BIC, and their inputs. Addition combines independent fits with disjoint free parameters.
+pub struct PyInformationCriteria {
+    inner: InformationCriteria,
+}
+
+#[pymethods]
+impl PyInformationCriteria {
+    #[new]
+    fn new(data_objective: f64, n_free_parameters: usize, n_observations: usize) -> PyResult<Self> {
+        InformationCriteria::new(data_objective, n_free_parameters, n_observations)
+            .map(|inner| Self { inner })
+            .ok_or_else(|| PyValueError::new_err("data_objective must be finite"))
+    }
+
+    #[getter]
+    /// Data likelihood in ``-2 ln L`` units at the fitted parameters, excluding penalties.
+    fn data_objective(&self) -> f64 {
+        self.inner.data_objective()
+    }
+
+    #[getter]
+    /// Number of free parameters used in the information criteria.
+    fn n_free_parameters(&self) -> usize {
+        self.inner.n_free_parameters()
+    }
+
+    #[getter]
+    /// Number of observed event rows before weighting plus independent auxiliary measurements.
+    fn n_observations(&self) -> usize {
+        self.inner.n_observations()
+    }
+
+    #[getter]
+    /// Akaike information criterion, or None if there are no observations.
+    fn aic(&self) -> Option<f64> {
+        self.inner.aic()
+    }
+
+    #[getter]
+    /// Bayesian information criterion, or None if there are no observations.
+    fn bic(&self) -> Option<f64> {
+        self.inner.bic()
+    }
+
+    fn __add__(&self, other: &Self) -> PyResult<Self> {
+        self.inner
+            .checked_add(other.inner)
+            .map(|inner| Self { inner })
+            .ok_or_else(|| {
+                PyOverflowError::new_err("combined information criteria inputs overflow")
+            })
+    }
+
+    fn __radd__(&self, other: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+        let py = other.py();
+        if other.is_exact_instance_of::<PyInt>() && other.extract::<i64>().ok() == Some(0) {
+            Ok((*self).into_pyobject(py)?.into_any().unbind())
+        } else {
+            Ok(py.NotImplemented())
+        }
+    }
+}
 
 #[pyclass(name = "FitResult", module = "laddu", frozen, skip_from_py_object)]
 #[derive(Clone)]
@@ -173,6 +243,23 @@ impl PyFitResult {
     /// Final objective in the ``-2 ln L`` convention.
     fn objective(&self) -> f64 {
         self.inner.objective()
+    }
+    #[getter]
+    /// Information criteria and their inputs, or None if unavailable.
+    fn information_criteria(&self) -> Option<PyInformationCriteria> {
+        self.inner
+            .information_criteria()
+            .map(|inner| PyInformationCriteria { inner })
+    }
+    #[getter]
+    /// Akaike information criterion at the fitted endpoint, or None if unavailable.
+    fn aic(&self) -> Option<f64> {
+        self.inner.aic()
+    }
+    #[getter]
+    /// Bayesian information criterion using the observation count, or None if unavailable.
+    fn bic(&self) -> Option<f64> {
+        self.inner.bic()
     }
     #[getter]
     fn outcome(&self) -> &'static str {
@@ -362,6 +449,23 @@ impl PyFitArtifact {
     #[getter]
     fn objective(&self) -> f64 {
         self.inner.objective()
+    }
+    #[getter]
+    /// Stored information criteria and their inputs, or None if unavailable.
+    fn information_criteria(&self) -> Option<PyInformationCriteria> {
+        self.inner
+            .information_criteria()
+            .map(|inner| PyInformationCriteria { inner })
+    }
+    #[getter]
+    /// Stored Akaike information criterion, or None if unavailable.
+    fn aic(&self) -> Option<f64> {
+        self.inner.aic()
+    }
+    #[getter]
+    /// Stored Bayesian information criterion, or None if unavailable.
+    fn bic(&self) -> Option<f64> {
+        self.inner.bic()
     }
     #[getter]
     fn outcome(&self) -> &'static str {
@@ -567,6 +671,23 @@ impl PyBoundFitState {
     #[getter]
     fn objective(&self) -> f64 {
         self.inner.objective()
+    }
+    #[getter]
+    /// Preserved information criteria and inputs from the original fit, or None if unavailable.
+    fn information_criteria(&self) -> Option<PyInformationCriteria> {
+        self.inner
+            .information_criteria()
+            .map(|inner| PyInformationCriteria { inner })
+    }
+    #[getter]
+    /// Preserved Akaike information criterion from the original fit.
+    fn aic(&self) -> Option<f64> {
+        self.inner.aic()
+    }
+    #[getter]
+    /// Preserved Bayesian information criterion from the original fit.
+    fn bic(&self) -> Option<f64> {
+        self.inner.bic()
     }
     #[getter]
     fn outcome(&self) -> &'static str {

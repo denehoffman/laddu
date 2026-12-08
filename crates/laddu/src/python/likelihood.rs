@@ -2,8 +2,9 @@ use std::{collections::HashMap, sync::Arc};
 
 use laddu_compile::NormalizationStrategy;
 use laddu_likelihood::{
-    DatasetDiagnostics, DatasetRole, ExtendedNllTerm, IntensityIntegrals, LassoPenalty, Likelihood,
-    LikelihoodDiagnostics, LikelihoodProjection, LikelihoodTerm, NllTerm, RidgePenalty, Yield,
+    DatasetDiagnostics, DatasetRole, ExtendedNllTerm, GaussianLikelihoodTerm, GaussianNllTerm,
+    GaussianPrior, IntensityIntegrals, LassoPenalty, Likelihood, LikelihoodDiagnostics,
+    LikelihoodProjection, LikelihoodTerm, NllTerm, RidgePenalty, Yield,
 };
 use numpy::PyArray1;
 use pyo3::{
@@ -341,6 +342,110 @@ impl PyLassoPenalty {
     }
 }
 
+#[pyclass(name = "GaussianPrior", module = "laddu", frozen, skip_from_py_object)]
+#[derive(Clone)]
+/// A Gaussian prior contributing a squared pull in ``-2 ln L`` units.
+/// The prior is excluded from the data objective used for AIC and BIC.
+///
+/// Parameters
+/// ----------
+/// parameter : str
+///     Name of a real parameter defined by another term in the likelihood.
+/// mean : float
+///     Prior mean.
+/// sigma : float
+///     Fixed positive standard deviation.
+/// name : str, default='gaussian_prior'
+///     Unique term name in the likelihood.
+pub struct PyGaussianPrior {
+    inner: GaussianPrior,
+}
+
+#[pymethods]
+impl PyGaussianPrior {
+    #[new]
+    #[pyo3(signature = (parameter, *, mean, sigma, name="gaussian_prior"))]
+    fn new(parameter: &str, mean: f64, sigma: f64, name: &str) -> PyResult<Self> {
+        Ok(Self {
+            inner: GaussianPrior::new(name, parameter, mean, sigma).map_err(to_py_err)?,
+        })
+    }
+}
+
+#[pyclass(
+    name = "GaussianLikelihoodTerm",
+    module = "laddu",
+    frozen,
+    skip_from_py_object
+)]
+#[derive(Clone)]
+/// An independent Gaussian auxiliary measurement included in the data likelihood.
+/// Its squared pull contributes to the data objective for AIC and BIC and counts as one observation.
+///
+/// Parameters
+/// ----------
+/// parameter : str
+///     Name of a real parameter defined by another term in the likelihood.
+/// observed : float
+///     Observed auxiliary value.
+/// sigma : float
+///     Fixed positive standard deviation.
+/// name : str, default='gaussian_likelihood'
+///     Unique term name in the likelihood.
+pub struct PyGaussianLikelihoodTerm {
+    inner: GaussianLikelihoodTerm,
+}
+
+#[pymethods]
+impl PyGaussianLikelihoodTerm {
+    #[new]
+    #[pyo3(signature = (parameter, *, observed, sigma, name="gaussian_likelihood"))]
+    fn new(parameter: &str, observed: f64, sigma: f64, name: &str) -> PyResult<Self> {
+        Ok(Self {
+            inner: GaussianLikelihoodTerm::new(name, parameter, observed, sigma)
+                .map_err(to_py_err)?,
+        })
+    }
+}
+
+#[pyclass(name = "GaussianNLL", module = "laddu", frozen, skip_from_py_object)]
+#[derive(Clone)]
+/// A Gaussian likelihood for independent measurements with one prediction per bin.
+///
+/// Parameters
+/// ----------
+/// model : Model
+///     Real scalar prediction evaluated on each bin row.
+/// data : Dataset
+///     One unit-weight row per bin, with model inputs and scalar measurement columns.
+/// observed : str, default='observed'
+///     Name of the measured-value column.
+/// sigma : str, default='sigma'
+///     Name of the column containing positive standard deviations.
+/// name : str, default='gaussian_nll'
+///     Unique term name in the likelihood.
+pub struct PyGaussianNll {
+    inner: GaussianNllTerm,
+}
+
+#[pymethods]
+impl PyGaussianNll {
+    #[new]
+    #[pyo3(signature = (model, *, data, observed="observed", sigma="sigma", name="gaussian_nll"))]
+    fn new(
+        model: &PyModel,
+        data: &PyDataset,
+        observed: &str,
+        sigma: &str,
+        name: &str,
+    ) -> PyResult<Self> {
+        Ok(Self {
+            inner: GaussianNllTerm::new(name, &model.inner, &data.inner, observed, sigma)
+                .map_err(to_py_err)?,
+        })
+    }
+}
+
 #[pymethods]
 impl PyNll {
     /// Construct an unbinned likelihood term.
@@ -374,7 +479,7 @@ impl PyNll {
 ///
 /// Parameters
 /// ----------
-/// terms : sequence of NLL, ExtendedNLL, RidgePenalty, or LassoPenalty
+/// terms : sequence of NLL, ExtendedNLL, RidgePenalty, LassoPenalty, GaussianPrior, GaussianLikelihoodTerm, or GaussianNLL
 ///     Terms to combine. Parameter definitions are reconciled by name.
 /// execution : Execution, optional
 ///     Runtime used to prepare model-backed terms.
@@ -566,7 +671,7 @@ impl PyLikelihood {
     ///     If parameters conflict or a model-backed term cannot be prepared.
     #[new]
     #[pyo3(signature = (
-        terms: "Sequence[NLL | ExtendedNLL | RidgePenalty | LassoPenalty]",
+        terms: "Sequence[NLL | ExtendedNLL | RidgePenalty | LassoPenalty | GaussianPrior | GaussianLikelihoodTerm | GaussianNLL]",
         *,
         execution=None
     ))]
@@ -590,8 +695,17 @@ impl PyLikelihood {
                 if let Ok(term) = term.extract::<PyRef<'_, PyLassoPenalty>>() {
                     return Ok(Box::new(term.inner.clone()));
                 }
+                if let Ok(term) = term.extract::<PyRef<'_, PyGaussianPrior>>() {
+                    return Ok(Box::new(term.inner.clone()));
+                }
+                if let Ok(term) = term.extract::<PyRef<'_, PyGaussianLikelihoodTerm>>() {
+                    return Ok(Box::new(term.inner.clone()));
+                }
+                if let Ok(term) = term.extract::<PyRef<'_, PyGaussianNll>>() {
+                    return Ok(Box::new(term.inner.clone()));
+                }
                 Err(PyTypeError::new_err(
-                    "likelihood terms must be NLL, ExtendedNLL, RidgePenalty, or LassoPenalty",
+                    "likelihood terms must be NLL, ExtendedNLL, RidgePenalty, LassoPenalty, GaussianPrior, GaussianLikelihoodTerm, or GaussianNLL",
                 ))
             })
             .collect::<PyResult<Vec<_>>>()?;
@@ -889,9 +1003,10 @@ impl PyLikelihood {
 pub mod likelihood {
     #[pymodule_export]
     use super::{
-        PyExtendedNll as ExtendedNLL, PyIntensityIntegrals as IntensityIntegrals,
-        PyLassoPenalty as LassoPenalty, PyLikelihood as Likelihood,
-        PyLikelihoodProjection as LikelihoodProjection, PyNll as NLL,
+        PyExtendedNll as ExtendedNLL, PyGaussianLikelihoodTerm as GaussianLikelihoodTerm,
+        PyGaussianNll as GaussianNLL, PyGaussianPrior as GaussianPrior,
+        PyIntensityIntegrals as IntensityIntegrals, PyLassoPenalty as LassoPenalty,
+        PyLikelihood as Likelihood, PyLikelihoodProjection as LikelihoodProjection, PyNll as NLL,
         PyRidgePenalty as RidgePenalty,
     };
 }

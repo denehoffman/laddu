@@ -59,6 +59,7 @@ fit = likelihood.fit(
 )
 print(fit.converged, fit.outcome, fit.terminal_message)
 print(fit.named_parameters)
+print(fit.aic, fit.bic)
 
 projection = likelihood.projection(
     "signal", generated_mc=generated_mc, tags=["reference", "second"]
@@ -72,6 +73,20 @@ fields such as `values`, `parameter_names`, `objective`, `converged`, and
 optimizer computed them. They include the factor of two appropriate to the
 $-2\ln\mathcal L$ Hessian; the unchanged ganesh summary at
 `raw_ganesh_summary` contains ganesh's inverse-Hessian covariance.
+
+`aic` and `bic` use $Q_\mathrm{data} + 2k$ and $Q_\mathrm{data} + k\ln n$,
+respectively. Here $Q_\mathrm{data}$ is the data likelihood in $-2\ln\mathcal L$
+units at the fitted parameters, $k$ is the number of free parameters, and $n$
+counts observed events and independent Gaussian measurements, including one
+observation per bin in `GaussianNLL`. Each event row counts once even for
+weighted fits. The scores exclude prior and regularization penalties, while
+the fitted parameters still reflect them.
+`fit.information_criteria` exposes `data_objective`, `n_free_parameters`,
+`n_observations`, `aic`, and `bic` on one object. A saved fit artifact preserves
+these inputs. The object is `None` when the inputs are unavailable. A fit to
+zero observations can still supply the inputs for combining bins, with both
+individual scores set to `None`. Compare scores from converged fits to the
+same observations with the same weighting and likelihood convention.
 
 ### Choose algorithms and callbacks
 

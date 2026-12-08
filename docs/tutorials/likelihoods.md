@@ -8,7 +8,7 @@ All built-in likelihood objectives use $Q=-2\ln\mathcal L$. The existing
 `nll`, `value`, and `value_and_gradient` APIs retain their names and return this
 convention, as do fit objectives and stochastic evaluations. Values and gradients
 are twice those from the former $-\ln\mathcal L$ convention; likelihood optima
-are unchanged. Parameter-independent normalization constants remain omitted.
+are unchanged. The event likelihoods omit parameter-independent constants.
 
 ## Shape-only normalized likelihood
 
@@ -95,6 +95,56 @@ $2\lambda\sum_k|\theta_k|$ to named parameters. Their strengths relative to
 the likelihood are unchanged from the former convention. They are regularizers,
 not probability models for calibration or exposure uncertainties. A scientifically meaningful nuisance constraint must
 match the nuisance variable's actual uncertainty distribution.
+
+## Gaussian constraints
+
+`GaussianPrior` and `GaussianLikelihoodTerm` both take the name of a real
+parameter defined by another term. For example, `extended_term` above defines
+`yield_scale`.
+
+```python
+prior = ld.GaussianPrior("yield_scale", mean=1.0, sigma=0.1)
+regularized = ld.Likelihood([extended_term, prior])
+
+calibration = ld.GaussianLikelihoodTerm(
+    "yield_scale", observed=1.03, sigma=0.04, name="scale_calibration"
+)
+calibrated = ld.Likelihood([extended_term, calibration])
+```
+
+Both terms add the squared pull to the fit objective. The Gaussian normalization
+is omitted because each width is fixed. `GaussianPrior` centers the pull on its
+`mean` and contributes a penalty. `GaussianLikelihoodTerm` centers the pull on
+the auxiliary observation. It contributes to the data objective for AIC and BIC
+and adds one observation to the BIC count. Compare scores using the same data
+and uncertainties. Event bootstraps hold auxiliary measurements fixed.
+
+## Combine event data and bins with error bars
+
+Use `GaussianNLL` for binned measurements with independent, fixed standard
+deviations. Supply one row per bin with the inputs to a second `Model`, such as
+bin centers or low and high edges, plus the measured value and standard
+deviation. Each row contributes $((m_i-y_i)/\sigma_i)^2$ and counts as one
+observation for BIC. The model supplies the prediction $m_i$ for the entire row.
+For integrated bin yields, write the model in terms of the bin edges so it
+returns the integral. The term evaluates the prediction at the inputs supplied.
+
+```python
+bins = ld.Dataset.from_arrays(
+    p4s={},
+    scalars={"center": bin_centers, "observed": bin_values, "sigma": bin_errors},
+)
+offset = ld.parameter("offset", initial=0.0)
+binned_model = ld.Model(offset + yield_scale * ld.scalar("center"))
+binned_term = ld.GaussianNLL(binned_model, data=bins)
+joint_fit = ld.Likelihood([extended_term, binned_term]).fit()
+```
+
+Here `yield_scale` is shared across the eventwise and binned models. For
+separate parameters, give them different names. Definitions of a shared
+parameter must agree. Use unit dataset weights for the bin rows and specify
+their uncertainties through `sigma`. Event bootstraps hold the binned
+measurements fixed. The Rust type is `GaussianNllTerm`.
 
 ## Sampling and uncertainty
 
