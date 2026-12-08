@@ -144,6 +144,7 @@ impl Compiler {
                 cache_plan,
                 normalization_plan,
                 optimization_diagnostics,
+                options,
             });
         }
         let execution_graph = parameter_baked;
@@ -162,6 +163,7 @@ impl Compiler {
             cache_plan,
             normalization_plan,
             optimization_diagnostics: None,
+            options,
         })
     }
 
@@ -413,6 +415,7 @@ pub struct CompiledModel {
     cache_plan: CachePlan,
     normalization_plan: NormalizationPlan,
     optimization_diagnostics: Option<OptimizationDiagnostics>,
+    options: CompileOptions,
 }
 
 /// A set of compiled expression outputs that shares compilation work for
@@ -621,6 +624,16 @@ impl CompiledModel {
     /// Returns the original expression graph, including parameter definitions.
     pub fn source_graph(&self) -> &ExprGraph {
         &self.source_graph
+    }
+
+    pub(crate) fn bounded_graph(&self) -> CompileResult<std::borrow::Cow<'_, ExprGraph>> {
+        if !self.options.optimize {
+            return Ok(std::borrow::Cow::Borrowed(&self.source_graph));
+        }
+        let search = Cas::import(self.source_graph.clone(), self.options.optimization_budget)
+            .search_bounded();
+        let (graph, _) = search.extract_execution_with_solver_seconds(0.0)?;
+        Ok(std::borrow::Cow::Owned(graph))
     }
 
     /// Returns bounded-search diagnostics for an optimized compilation.

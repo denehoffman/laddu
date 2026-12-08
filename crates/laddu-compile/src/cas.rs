@@ -201,6 +201,7 @@ struct Facts {
     kind: ValueKind,
     number: NumberClass,
     dependency: DependencyFacts,
+    total: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -219,6 +220,7 @@ impl Analysis<Term> for CasAnalysis {
                 kind: facts.value_kind,
                 number: facts.number_class,
                 dependency: facts.dependency,
+                total: true,
             };
         }
         let children = enode
@@ -243,10 +245,34 @@ impl Analysis<Term> for CasAnalysis {
             .fold(DependencyFacts::per_compile(), |acc, facts| {
                 acc.union(facts.dependency)
             });
+        let total = children.iter().all(|facts| facts.total)
+            && match node {
+                ExprNode::RealConst(value) => value.is_finite(),
+                ExprNode::ComplexConst(value) => value.re.is_finite() && value.im.is_finite(),
+                ExprNode::Binary {
+                    op: BinaryOp::Div | BinaryOp::Atan2,
+                    ..
+                }
+                | ExprNode::Unary {
+                    op: UnaryOp::Log, ..
+                }
+                | ExprNode::Component { .. }
+                | ExprNode::MatrixElement { .. }
+                | ExprNode::MatMul { .. }
+                | ExprNode::MatVec { .. }
+                | ExprNode::Dot { .. }
+                | ExprNode::Solve { .. } => false,
+                ExprNode::Unary {
+                    op: UnaryOp::PowI(power),
+                    ..
+                } => power >= 0,
+                _ => true,
+            };
         Facts {
             kind: inferred.value_kind,
             number: inferred.number_class,
             dependency,
+            total,
         }
     }
 
@@ -263,6 +289,8 @@ impl Analysis<Term> for CasAnalysis {
             into.number = NumberClass::Unknown;
         }
         into.dependency = into.dependency.union(from.dependency);
+        // Only the bounded theory consumes this witness. Its e-classes preserve domains.
+        into.total |= from.total;
         DidMerge(*into != old, false)
     }
 }
@@ -445,10 +473,17 @@ impl Cas {
         }
     }
 
-    pub(crate) fn search(mut self) -> Self {
+    pub(crate) fn search(self) -> Self {
+        self.search_with(rules::standard, 4)
+    }
+
+    pub(crate) fn search_bounded(self) -> Self {
+        self.search_with(rules::bounded, 1)
+    }
+
+    fn search_with(mut self, rules: fn(&Self) -> pattern::RuleSet, families: usize) -> Self {
         let started = Instant::now();
-        let mut theory = rules::standard(&self);
-        const FAMILIES: usize = 4;
+        let mut theory = rules(&self);
         self.diagnostics.nodes = self.graph.total_size();
         self.diagnostics.peak_memory_bytes = self.estimated_memory_bytes();
         if let Some(reason) = self.budget_reason() {
@@ -462,8 +497,8 @@ impl Cas {
         for round in 0..self.budget.rounds {
             let before = self.graph.total_size();
             let before_classes = self.graph.number_of_classes();
-            for offset in 0..FAMILIES {
-                match (round + offset) % FAMILIES {
+            for offset in 0..families {
+                match (round + offset) % families {
                     0 => theory.apply(&mut self),
                     1 => algebra::generate(&mut self),
                     2 => tensor::generate(&mut self),

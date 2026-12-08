@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use laddu_expr::{
-    ExprGraph, ExprId, ExprNode, P4Component, ValueKind,
+    BinaryOp, ExprGraph, ExprId, ExprNode, P4Component, UnaryOp, ValueKind,
     parameters::{ParamId, ParamLayout},
 };
 use laddu_kernel::ir::{
@@ -9,7 +9,7 @@ use laddu_kernel::ir::{
     KernelValueKind, ScalarKernelIr,
 };
 
-use crate::{CachePlan, CompileResult, CompiledModel, graph_utils::mark_reachable};
+use crate::{CachePlan, CompileResult, CompiledModel, GraphFacts, graph_utils::mark_reachable};
 
 /// Specialized plan for reading one component of an event-dependent linear solve.
 #[derive(Copy, Clone, Debug)]
@@ -23,12 +23,24 @@ pub struct SolveComponentPlan {
 ///
 /// This is backend-ready plan metadata: consumers do not need to inspect the
 /// optimized expression graph to decide how to bind event storage.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum CacheInput {
     /// A named scalar event column.
     Scalar(String),
     /// A named four-momentum component.
     P4(String, P4Component),
+}
+
+impl CacheInput {
+    fn from_node(node: &ExprNode) -> Option<Self> {
+        match node {
+            ExprNode::EventScalar(name) => Some(Self::Scalar(name.to_string())),
+            ExprNode::EventP4Component { name, component } => {
+                Some(Self::P4(name.to_string(), *component))
+            }
+            _ => None,
+        }
+    }
 }
 
 impl SolveComponentPlan {
@@ -113,6 +125,53 @@ pub struct ExecutablePlan {
 }
 
 impl ExecutablePlan {
+    /// Lowers the source expression using the domain-preserving CAS theory and
+    /// direct event input slots. Optimization-disabled models use the source graph.
+    ///
+    /// `Cached` instructions read from the returned input list. The lowering
+    /// retains general solves and the source expression's event input layout.
+    ///
+    /// # Errors
+    /// Returns [`crate::CompileError`] for an invalid kernel or a non-scalar root.
+    pub fn bounded_scalar_kernel(
+        model: &CompiledModel,
+    ) -> CompileResult<(ScalarKernelIr, Vec<CacheInput>)> {
+        let graph = model.bounded_graph()?;
+        let mut reachable = vec![false; graph.nodes().len()];
+        mark_reachable(&graph, [graph.root()], &mut reachable);
+        let nodes = Self::ids_from_flags(reachable)?;
+        let facts = GraphFacts::analyze(&graph);
+        let mut boundary = SourceBoundary {
+            graph: &graph,
+            params: model.params(),
+            inputs: Vec::new(),
+            slots: HashMap::new(),
+        };
+        let source = model.source_graph();
+        let mut required = vec![false; source.nodes().len()];
+        mark_reachable(source, [source.root()], &mut required);
+        for (node, required) in source.nodes().iter().zip(required) {
+            if required && let Some(input) = CacheInput::from_node(node) {
+                boundary.input_slot(input);
+            }
+        }
+        let lowered = KernelLowerer {
+            graph: &graph,
+            facts: &facts,
+            nodes: &nodes,
+        }
+        .lower(&mut boundary)?;
+        let LoweringOutcome::Lowered(lowered) = lowered else {
+            return Err(crate::CompileError::InvalidExecutablePlan(
+                "source kernel has an unsupported input".into(),
+            ));
+        };
+        let root = lowered.value_ids[graph.root().index()].ok_or_else(|| {
+            crate::CompileError::InvalidExecutablePlan("source graph root is not scheduled".into())
+        })?;
+        Ok((ScalarKernelIr::new(lowered.values, root)?, boundary.inputs))
+    }
+
     /// Lowers a compiled model into an executable plan.
     ///
     /// # Errors
@@ -202,14 +261,13 @@ impl ExecutablePlan {
     pub fn cache_inputs(&self) -> CompileResult<Vec<CacheInput>> {
         self.cache_input_nodes
             .iter()
-            .map(|node| match self.graph.node(*node) {
-                Some(ExprNode::EventScalar(name)) => Ok(CacheInput::Scalar(name.to_string())),
-                Some(ExprNode::EventP4Component { name, component }) => {
-                    Ok(CacheInput::P4(name.to_string(), *component))
-                }
-                node => Err(crate::CompileError::InvalidExecutablePlan(format!(
-                    "cache input is not an event column: {node:?}"
-                ))),
+            .map(|id| {
+                let node = self.graph.node(*id);
+                node.and_then(CacheInput::from_node).ok_or_else(|| {
+                    crate::CompileError::InvalidExecutablePlan(format!(
+                        "cache input is not an event column: {node:?}"
+                    ))
+                })
             })
             .collect()
     }
@@ -759,13 +817,20 @@ trait LoweringBoundary {
 
     fn event(&mut self, id: ExprId) -> LoweringOutcome<KernelInstruction>;
 
+    fn bind_operands(&self, _instruction: &mut KernelInstruction, _values: &mut Vec<KernelValue>) {}
+
     fn component(
         &mut self,
-        id: ExprId,
+        _id: ExprId,
         input: ExprId,
         index: usize,
         operand: &dyn Fn(ExprId) -> CompileResult<KernelValueId>,
-    ) -> CompileResult<LoweringOutcome<KernelInstruction>>;
+    ) -> CompileResult<LoweringOutcome<KernelInstruction>> {
+        Ok(LoweringOutcome::Lowered(KernelInstruction::Component {
+            input: operand(input)?,
+            index,
+        }))
+    }
 }
 
 struct ScalarBoundary<'a> {
@@ -850,36 +915,112 @@ impl LoweringBoundary for CacheBoundary {
         self.inputs.push(id);
         LoweringOutcome::Lowered(KernelInstruction::Cached(slot))
     }
+}
 
-    fn component(
-        &mut self,
-        _id: ExprId,
-        input: ExprId,
-        index: usize,
-        operand: &dyn Fn(ExprId) -> CompileResult<KernelValueId>,
-    ) -> CompileResult<LoweringOutcome<KernelInstruction>> {
-        Ok(LoweringOutcome::Lowered(KernelInstruction::Component {
-            input: operand(input)?,
-            index,
-        }))
+struct SourceBoundary<'a> {
+    graph: &'a ExprGraph,
+    params: &'a ParamLayout,
+    inputs: Vec<CacheInput>,
+    slots: HashMap<CacheInput, usize>,
+}
+
+impl SourceBoundary<'_> {
+    fn input_slot(&mut self, input: CacheInput) -> usize {
+        *self.slots.entry(input.clone()).or_insert_with(|| {
+            let slot = self.inputs.len();
+            self.inputs.push(input);
+            slot
+        })
+    }
+}
+
+impl LoweringBoundary for SourceBoundary<'_> {
+    fn context(&self) -> &'static str {
+        "source node"
+    }
+
+    fn parameter(&mut self, id: ExprId) -> CompileResult<LoweringOutcome<KernelInstruction>> {
+        let param = match self.graph.node(id) {
+            Some(ExprNode::ScalarParam(parameter)) => self.params.id(parameter.name()),
+            _ => None,
+        };
+        let param = param.ok_or_else(|| {
+            crate::CompileError::InvalidExecutablePlan(format!(
+                "source parameter node {} is not bound",
+                id.index()
+            ))
+        })?;
+        Ok(LoweringOutcome::Lowered(KernelInstruction::Parameter(
+            param,
+        )))
+    }
+
+    fn event(&mut self, id: ExprId) -> LoweringOutcome<KernelInstruction> {
+        let input = self
+            .graph
+            .node(id)
+            .and_then(CacheInput::from_node)
+            .expect("lowerer passes a direct event node");
+        LoweringOutcome::Lowered(KernelInstruction::Cached(self.input_slot(input)))
+    }
+
+    fn bind_operands(&self, instruction: &mut KernelInstruction, values: &mut Vec<KernelValue>) {
+        match instruction {
+            // The source operations read the real parts of scalar operands.
+            KernelInstruction::Complex { re, im }
+            | KernelInstruction::Binary {
+                op: BinaryOp::Atan2,
+                lhs: re,
+                rhs: im,
+            } => {
+                for operand in [re, im] {
+                    let value = &values[operand.index()];
+                    if value.kind == KernelValueKind::Complex {
+                        let projection = KernelValue {
+                            kind: KernelValueKind::Real,
+                            class: value.class,
+                            instruction: KernelInstruction::Unary {
+                                op: UnaryOp::Real,
+                                input: *operand,
+                            },
+                        };
+                        *operand = KernelValueId::from_index(values.len());
+                        values.push(projection);
+                    }
+                }
+            }
+            // Serialized source graphs can represent variadic identities.
+            KernelInstruction::Add(terms) if terms.is_empty() => {
+                *instruction = KernelInstruction::RealConstant(0.0);
+            }
+            KernelInstruction::Mul(factors) if factors.is_empty() => {
+                *instruction = KernelInstruction::RealConstant(1.0);
+            }
+            _ => {}
+        }
     }
 }
 
 struct KernelLowerer<'a> {
-    model: &'a CompiledModel,
+    graph: &'a ExprGraph,
+    facts: &'a GraphFacts,
     nodes: &'a [ExprId],
 }
 
 impl<'a> KernelLowerer<'a> {
     fn new(model: &'a CompiledModel, nodes: &'a [ExprId]) -> Self {
-        Self { model, nodes }
+        Self {
+            graph: model.graph(),
+            facts: model.facts(),
+            nodes,
+        }
     }
 
     fn lower(
         self,
         boundary: &mut impl LoweringBoundary,
     ) -> CompileResult<LoweringOutcome<LoweredKernel>> {
-        let mut value_ids = vec![None; self.model.graph().nodes().len()];
+        let mut value_ids = vec![None; self.graph.nodes().len()];
         let mut values = Vec::with_capacity(self.nodes.len());
         for id in self.nodes {
             let index = id.index();
@@ -901,7 +1042,7 @@ impl<'a> KernelLowerer<'a> {
             let instruction = if let Some(instruction) = boundary.cached(*id) {
                 LoweringOutcome::Lowered(instruction)
             } else {
-                let node = self.model.graph().node(*id).ok_or_else(|| {
+                let node = self.graph.node(*id).ok_or_else(|| {
                     crate::CompileError::InvalidExecutablePlan(format!(
                         "{} {index} is out of bounds",
                         scheduled_context
@@ -991,13 +1132,14 @@ impl<'a> KernelLowerer<'a> {
                     }
                 }
             };
-            let instruction = match instruction {
+            let mut instruction = match instruction {
                 LoweringOutcome::Lowered(instruction) => instruction,
                 LoweringOutcome::Unsupported(reason) => {
                     return Ok(LoweringOutcome::Unsupported(reason));
                 }
             };
-            let facts = self.model.node_facts(*id).ok_or_else(|| {
+            boundary.bind_operands(&mut instruction, &mut values);
+            let facts = self.facts.get(*id).ok_or_else(|| {
                 crate::CompileError::InvalidExecutablePlan(format!(
                     "facts for {} {index} are missing",
                     scheduled_context

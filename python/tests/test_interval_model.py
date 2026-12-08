@@ -1,0 +1,104 @@
+# ruff: noqa: PT027, S101
+
+import math
+import unittest
+from types import MappingProxyType
+
+import laddu as ld
+import numpy as np
+
+
+class IntervalModelTests(unittest.TestCase):
+    def test_evaluate_bounded_is_the_only_entry_point(self) -> None:
+        assert hasattr(ld.Model, 'evaluate_bounded')
+        assert not hasattr(ld.Model, 'bounds')
+        assert not hasattr(ld.Model, 'prepare_bounds')
+        assert not hasattr(ld, 'IntervalModel')
+
+    def test_declared_named_ordered_and_fixed_parameters(self) -> None:
+        x = ld.parameter('x', bounds=(1.0, 2.0), initial=1.5)
+        phi = ld.parameter('phi', bounds=(-2.0, 2.0), periodic=True)
+        offset = ld.parameter('offset', fixed=3.0)
+        model = ld.Model(ld.complex(x + offset, phi))
+        assert model.evaluate_bounded() == ((4.0, 5.0), (-2.0, 2.0))
+
+        assert model.evaluate_bounded(parameters=MappingProxyType({'x': 1.5})) == ((4.5, 4.5), (-2.0, 2.0))
+        assert model.evaluate_bounded(parameters=[[1.0, 1.25], 2.0]) == ((4.0, 4.25), (2.0, 2.0))
+        assert model.evaluate_bounded(parameters={'x': (-1.0, 3.0)}) == ((2.0, 6.0), (-2.0, 2.0))
+        assert model.evaluate_bounded() == ((4.0, 5.0), (-2.0, 2.0))
+
+        for parameters in ({'offset': 4.0}, {'unknown': 0.0}, {'x': (2.0, 1.0)}, {'x': math.inf}):
+            with self.subTest(parameters=parameters), self.assertRaises(ld.LadduError):
+                model.evaluate_bounded(parameters=parameters)
+
+    def test_omitted_limits_are_unbounded(self) -> None:
+        model = ld.Model(ld.parameter('x'))
+        assert model.evaluate_bounded(real=True) == (-math.inf, math.inf)
+        assert model.evaluate_bounded(parameters={'x': (None, 0.0)}, real=True) == (-math.inf, 0.0)
+        assert model.evaluate_bounded(parameters={'x': (-4.0, 1.0)}, real=True) == (-4.0, 1.0)
+        one_sided = ld.Model(ld.parameter('x', bounds=(0.0, None)))
+        assert one_sided.evaluate_bounded(real=True) == (0.0, math.inf)
+        bounded_image = ld.Model(ld.parameter('x').sin())
+        assert bounded_image.evaluate_bounded(real=True) == (-1.0, 1.0)
+        with self.assertRaisesRegex(ld.IntervalDomainError, 'Div.*denominator'):
+            ld.Model(1.0 / ld.parameter('x')).evaluate_bounded()
+
+    def test_edited_and_deserialized_models_use_their_own_parameters(self) -> None:
+        model = ld.Model(ld.parameter('x').tagged('term'))
+        assert model.evaluate_bounded(parameters={'x': 1.0}, real=True) == (1.0, 1.0)
+        edited = model.with_parameters({'x': ld.ParameterUpdate(fixed=3.0)})
+        assert edited.evaluate_bounded(real=True) == (3.0, 3.0)
+        assert ld.Model.from_json(edited.to_json()).evaluate_bounded(real=True) == (3.0, 3.0)
+        assert model.projection(['term']).evaluate_bounded(parameters={'x': 2.0}, real=True) == (2.0, 2.0)
+        assert model.evaluate_bounded(real=True) == (-math.inf, math.inf)
+
+    def test_event_boxes_and_fixed_rows(self) -> None:
+        x = ld.scalar('x')
+        scale = ld.parameter('scale', bounds=(1.0, 2.0), initial=1.5)
+        model = ld.Model(ld.complex(scale * x, x - 1.0))
+        assert model.evaluate_bounded(event_bounds={'scalars': {'x': (2.0, 3.0)}}) == ((2.0, 6.0), (1.0, 2.0))
+
+        dataset = ld.Dataset.from_arrays(p4s={}, scalars={'x': np.array([3.0, 1.0, 2.0])})
+        np.testing.assert_equal(model.evaluate_bounded(dataset, real=True), [[3.0, 6.0], [1.0, 2.0], [2.0, 4.0]])
+        np.testing.assert_equal(
+            model.evaluate_bounded(dataset, parameters={'scale': 3.0}, real=True), [[9.0, 9.0], [3.0, 3.0], [6.0, 6.0]]
+        )
+        single = ld.Dataset.from_arrays(p4s={}, scalars={'x': np.array([2.0])})
+        np.testing.assert_equal(model.evaluate_bounded(single), [[[2.0, 4.0], [1.0, 1.0]]])
+        empty = ld.Dataset.from_arrays(p4s={}, scalars={'x': np.empty(0)})
+        assert model.evaluate_bounded(empty).shape == (0, 2, 2)
+        assert model.evaluate_bounded(empty, real=True).shape == (0, 2)
+
+        with self.assertRaisesRegex(ld.LadduError, 'either dataset or event_bounds'):
+            model.evaluate_bounded(dataset, event_bounds={'scalars': {'x': 1.0}})
+        with self.assertRaisesRegex(ld.LadduError, 'missing event input'):
+            model.evaluate_bounded(ld.Dataset.from_arrays(p4s={}, scalars={'y': np.array([1.0])}))
+
+    def test_domain_error_includes_the_operation_and_row(self) -> None:
+        model = ld.Model(1.0 / ld.scalar('x'))
+        dataset = ld.Dataset.from_arrays(p4s={}, scalars={'x': np.array([1.0, 0.0])})
+        with self.assertRaisesRegex(ld.IntervalDomainError, r'Div.*row 1.*denominator'):
+            model.evaluate_bounded(dataset)
+        with self.assertRaisesRegex(ld.IntervalDomainError, 'Div.*denominator'):
+            model.evaluate_bounded(event_bounds={'scalars': {'x': (-1.0, 1.0)}})
+
+    def test_named_four_momentum_components(self) -> None:
+        beam = ld.Vec4.event('beam')
+        model = ld.Model(beam.e - beam.pz)
+        assert model.evaluate_bounded(event_bounds={'p4': {'beam': {'e': (4.0, 5.0), 'pz': 3.0}}}, real=True) == (
+            1.0,
+            2.0,
+        )
+        dataset = ld.Dataset.from_arrays(p4s={'beam': np.array([[5.0, 0.0, 0.0, 3.0]])}, scalars={})
+        np.testing.assert_equal(model.evaluate_bounded(dataset, real=True), [[2.0, 2.0]])
+
+    def test_k_matrix_intensity_encloses_closed_form(self) -> None:
+        s = ld.scalar('s')
+        masses = ld.vector([2.0])
+        k = ld.amplitudes.k_matrix(s, pole_masses=masses, couplings=ld.matrix([[1.0]]), barriers=ld.matrix([[1.0]]))
+        amplitude = ld.amplitudes.f_vector(
+            s, pole_masses=masses, k=k, p=ld.vector([1.0]), phase_space=ld.matrix([[-1j]])
+        )[0]
+        model = ld.Model(amplitude.norm_sqr())
+        lo, hi = model.evaluate_bounded(event_bounds={'scalars': {'s': (1.0, 2.0)}}, real=True)
+        assert 0.0 < lo <= 1.0 / 10.0 <= 1.0 / 5.0 <= hi < 1.0

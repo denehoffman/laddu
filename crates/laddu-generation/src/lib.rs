@@ -1219,7 +1219,8 @@ impl ChannelGenerator {
         let options = GlobalMinimizerOptions {
             value_tolerance: Some(scale * 1.0e-8),
             domain_tolerance: Some(domain_tolerance),
-            gap_tolerance: Some(scale * 1.0e-8),
+            absolute_gap_tolerance: Some(scale * 1.0e-8),
+            relative_gap_tolerance: None,
             max_steps: Some(1_024),
         };
         let mut minimizer = GlobalMinimizer::with_options(

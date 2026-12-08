@@ -12,6 +12,8 @@ use syn::{Expr, ExprBinary, ExprCall, ExprPath, Lit, spanned::Spanned};
 /// Identifiers on the left are captures. Identifiers on the right and in
 /// guards must have been captured on the left. Scalar `+` and `*` are matched
 /// modulo associativity and commutativity by the CAS engine.
+/// `#[preserves_domain]` marks a rule audited for bounded evaluation. A marked
+/// rule must retain every capture on both sides.
 #[proc_macro]
 pub fn cas_rules(input: TokenStream) -> TokenStream {
     match compile_rules(Tokens::from(input)) {
@@ -39,6 +41,14 @@ fn compile_rules(input: Tokens) -> syn::Result<Tokens> {
 }
 
 fn compile_rule(tokens: Vec<TokenTree>) -> syn::Result<Tokens> {
+    let preserves_domain = matches!(tokens.as_slice(), [pound, TokenTree::Group(attr), ..]
+        if punct(pound, '#') && attr.delimiter() == Delimiter::Bracket
+            && attr.stream().to_string() == "preserves_domain");
+    let tokens = if preserves_domain {
+        &tokens[2..]
+    } else {
+        &tokens[..]
+    };
     let arrow = tokens.windows(3).position(|window| {
         punct(&window[0], '<') && punct(&window[1], '=') && punct(&window[2], '>')
     });
@@ -67,7 +77,7 @@ fn compile_rule(tokens: Vec<TokenTree>) -> syn::Result<Tokens> {
     let rhs: Expr = syn::parse2(normalize_powers(right.iter().cloned().collect())?)?;
     let mut bound = BTreeSet::new();
     collect_captures(&lhs, &mut bound)?;
-    check_captures(&rhs, &bound)?;
+    check_captures(&rhs, &bound, preserves_domain)?;
     let guard_tokens = if let Some(guard) = guard {
         let expression: Expr = syn::parse2(guard.iter().cloned().collect())?;
         emit_guard(&expression, &bound)?
@@ -84,6 +94,7 @@ fn compile_rule(tokens: Vec<TokenTree>) -> syn::Result<Tokens> {
             #rhs_tokens,
             #bidirectional,
             #guard_tokens,
+            #preserves_domain,
         )
     })
 }
@@ -202,13 +213,23 @@ fn collect_captures(expr: &Expr, found: &mut BTreeSet<String>) -> syn::Result<()
     Ok(())
 }
 
-fn check_captures(expr: &Expr, bound: &BTreeSet<String>) -> syn::Result<()> {
+fn check_captures(
+    expr: &Expr,
+    bound: &BTreeSet<String>,
+    preserves_domain: bool,
+) -> syn::Result<()> {
     let mut used = BTreeSet::new();
     collect_captures(expr, &mut used)?;
     if let Some(missing) = used.difference(bound).next() {
         return Err(syn::Error::new(
             expr.span(),
             format!("unbound CAS capture `{missing}`"),
+        ));
+    }
+    if preserves_domain && let Some(removed) = bound.difference(&used).next() {
+        return Err(syn::Error::new(
+            expr.span(),
+            format!("a domain-preserving rule cannot discard capture `{removed}`"),
         ));
     }
     Ok(())
@@ -417,6 +438,7 @@ fn emit_guard(expr: &Expr, bound: &BTreeSet<String>) -> syn::Result<Tokens> {
             let guard = match name.as_str() {
                 "real" => quote!(crate::cas::rules::Guard::Real(#capture)),
                 "nonzero" => quote!(crate::cas::rules::Guard::Nonzero(#capture)),
+                "total" => quote!(crate::cas::rules::Guard::Total(#capture)),
                 "scalar" => quote!(crate::cas::rules::Guard::Scalar(#capture)),
                 "zero" => quote!(crate::cas::rules::Guard::Zero(#capture)),
                 "identity" => quote!(crate::cas::rules::Guard::Identity(#capture)),
@@ -487,5 +509,12 @@ mod tests {
                 .to_string()
                 .contains("parenthesize chained CAS powers")
         );
+    }
+
+    #[test]
+    fn domain_preserving_rules_retain_captures() {
+        compile_rules(quote!(#[preserves_domain] x * a + x * b <=> x * (a + b);)).unwrap();
+        let error = compile_rules(quote!(#[preserves_domain] x - x => 0;)).unwrap_err();
+        assert!(error.to_string().contains("cannot discard capture `x`"));
     }
 }
