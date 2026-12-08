@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.32.0](https://github.com/denehoffman/laddu/compare/v0.31.0...v0.32.0) (2026-12-08)
+
+
+### ⚠ BREAKING CHANGES
+
+* exhaustive matches on LikelihoodError must handle the new error variants.
+
+### Features
+
+* Add information criteria and Gaussian likelihoods ([62be1a5](https://github.com/denehoffman/laddu/commit/62be1a55064dade085e009b7336727ae59800513))
+
 ## [0.31.0](https://github.com/denehoffman/laddu/compare/v0.30.3...v0.31.0) (2026-12-01)
 
 
