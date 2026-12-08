@@ -41,6 +41,7 @@ pub use laddu_expr::parameters as params;
 pub use laddu_kernel as kernel;
 pub use laddu_physics as physics;
 pub use laddu_runtime as runtime;
+pub use laddu_runtime::interval;
 
 #[cfg(feature = "generation")]
 pub use laddu_generation as generation;

@@ -1878,6 +1878,7 @@ dependencies = [
  "laddu-memory",
  "laddu-physics",
  "laddu-wgpu",
+ "maryada",
  "mpi",
  "mpi_test",
  "nalgebra",
@@ -2105,12 +2106,13 @@ dependencies = [
 
 [[package]]
 name = "maryada"
-version = "0.2.1"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2d37b196be048d984bbc1be8888f158cfe79004ebcc70cd7ac8f5e0eb20f87bc"
+checksum = "58c218ac20da44bfe04772c94587bfbe103923b08475301a734acb3199a51fb2"
 dependencies = [
  "libm",
  "nalgebra",
+ "num-complex",
 ]
 
 [[package]]

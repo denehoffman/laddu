@@ -1,0 +1,365 @@
+//! Integration coverage for source-kernel interval evaluation.
+
+use std::sync::Arc;
+
+use laddu_compile::{CompileOptions, CompiledModel};
+use laddu_data::{
+    RealVec4,
+    data::{Dataset, EventBatch, OwnedEvent},
+    schema::Schema,
+};
+use laddu_expr::{
+    Expr, ExprGraph, ExprId, ExprMetadata, ExprNode, ExprSourceKind, P4Component, atan2, complex,
+    dot, event_p4_component, event_scalar, matmul, matrix, matvec, parameter, solve, vector,
+};
+use laddu_runtime::{
+    CpuBackend,
+    interval::{
+        ComplexBounds, EnclosureOps, EventInput, Interval, IntervalError, IntervalModel,
+        IntervalOps,
+    },
+};
+use num::complex::Complex64;
+
+fn prepare(expression: &Expr) -> IntervalModel {
+    IntervalModel::prepare(&CompiledModel::from_expr(expression).unwrap()).unwrap()
+}
+
+fn assert_contains(bounds: ComplexBounds, re: f64, im: f64) {
+    assert!(bounds.re.contains(re), "{} must enclose {re}", bounds.re);
+    assert!(bounds.im.contains(im), "{} must enclose {im}", bounds.im);
+}
+
+#[test]
+fn scalar_operations_enclose_analytic_values() {
+    let x = Expr::from(parameter!("x"));
+    let z = complex(&x, 2.0);
+    let i = Complex64::new(0.0, 1.0);
+    for (expr, input, re, im) in [
+        (-&z, 1.0, -1.0, -2.0),
+        (z.real(), 1.0, 1.0, 0.0),
+        (z.imag(), 1.0, 2.0, 0.0),
+        (z.conj(), 1.0, 1.0, -2.0),
+        ((&z + 2.0 * i).norm_sqr(), 3.0, 25.0, 0.0),
+        (x.sqrt(), 4.0, 2.0, 0.0),
+        (x.exp(), 1.0, std::f64::consts::E, 0.0),
+        (x.sin(), 0.0, 0.0, 0.0),
+        (x.cos(), 0.0, 1.0, 0.0),
+        (x.log(), 2.0, std::f64::consts::LN_2, 0.0),
+        (x.powi(-2), 2.0, 0.25, 0.0),
+        (z.powi(2), 1.0, -3.0, 4.0),
+        (&z - i, 1.0, 1.0, 1.0),
+        (&z * i, 1.0, -2.0, 1.0),
+        (&z / i, 1.0, 2.0, -1.0),
+        (atan2(&x, -1.0), 1.0, std::f64::consts::FRAC_PI_4 * 3.0, 0.0),
+        (
+            complex(0.0, &x).exp(),
+            1.0,
+            0.5403023058681398,
+            0.8414709848078965,
+        ),
+        (complex(0.0, &x).sin(), 1.0, 0.0, 1.1752011936438014),
+        (complex(0.0, &x).cos(), 1.0, 1.5430806348152437, 0.0),
+    ] {
+        let value = prepare(&expr)
+            .bounds(&[Interval::from(input)], &[])
+            .unwrap();
+        assert_contains(value, re, im);
+    }
+    for expr in [x.sin(), x.cos()] {
+        let value = prepare(&expr)
+            .bounds(&[Interval::new(-1.0, 2.0)], &[])
+            .unwrap();
+        assert!(value.re.contains(1.0));
+        assert_eq!(value.im.bounds(), (0.0, 0.0));
+    }
+    let wide = prepare(&x.exp())
+        .bounds(&[Interval::new(0.0, 1000.0)], &[])
+        .unwrap();
+    assert_eq!(wide.re.bounds(), (1.0, f64::INFINITY));
+}
+
+#[test]
+fn variadic_arithmetic_in_a_source_graph() {
+    let id = ExprId::from_index;
+    let nodes = vec![
+        ExprNode::RealConst(2.0),
+        ExprNode::RealConst(3.0),
+        ExprNode::RealConst(4.0),
+        ExprNode::NaryAdd {
+            terms: vec![id(0), id(1), id(2)],
+        },
+        ExprNode::NaryMul {
+            factors: vec![id(1), id(2), id(3)],
+        },
+    ];
+    let metadata = [ExprSourceKind::Const; 3]
+        .into_iter()
+        .chain([ExprSourceKind::Binary; 2])
+        .map(ExprMetadata::new)
+        .collect();
+    let model =
+        CompiledModel::from_graph(ExprGraph::from_parts(id(4), nodes, metadata).unwrap()).unwrap();
+    let result = IntervalModel::prepare(&model)
+        .unwrap()
+        .bounds(&[], &[])
+        .unwrap();
+    assert_eq!(result.re.bounds(), (108.0, 108.0));
+}
+
+#[test]
+fn principal_functions_enclose_the_cut_and_zero() {
+    let x = Expr::from(parameter!("x"));
+    let y = Expr::from(parameter!("y"));
+    let value = prepare(&x.sqrt())
+        .bounds(&[Interval::new(-4.0, 9.0)], &[])
+        .unwrap();
+    assert_eq!(value.re.bounds(), (0.0, 3.0));
+    assert_eq!(value.im.bounds(), (0.0, 2.0));
+    let value = prepare(&x.log())
+        .bounds(&[Interval::from(-2.0)], &[])
+        .unwrap();
+    assert_contains(value, std::f64::consts::LN_2, std::f64::consts::PI);
+
+    let z = complex(&x, &y);
+    let mut inputs = [Interval::from(-4.0), Interval::new(-0.125, 0.0)];
+    let value = prepare(&z.sqrt()).bounds(&inputs, &[]).unwrap();
+    assert_contains(value, 0.0, 2.0);
+    assert!(value.im.contains(-2.0));
+    let value = prepare(&z.log()).bounds(&inputs, &[]).unwrap();
+    assert!(value.im.contains(std::f64::consts::PI));
+    assert!(value.im.contains(-std::f64::consts::PI));
+    inputs[0] = Interval::new(-1.0, 1.0);
+    let value = prepare(&z.sqrt()).bounds(&inputs, &[]).unwrap();
+    assert_contains(value, 0.0, 0.0);
+    assert_contains(value, 1.0, 0.0);
+}
+
+#[test]
+fn detects_unresolved_domains_before_source_operations_can_be_cancelled() {
+    let x = Expr::from(parameter!("x"));
+    let reciprocal = 1.0 / &x;
+    let cancelled = &reciprocal - &reciprocal;
+    let model = CompiledModel::from_expr(&cancelled).unwrap();
+    assert_eq!(
+        CpuBackend
+            .prepare(&model)
+            .evaluate(&model.params().default_values())
+            .unwrap(),
+        Complex64::ZERO
+    );
+    let interval_model = IntervalModel::prepare(&model).unwrap();
+    assert!(matches!(
+        interval_model.bounds(&[Interval::new(-1.0, 1.0)], &[]),
+        Err(IntervalError::Unresolved {
+            operation: "Div",
+            row: None,
+            ..
+        })
+    ));
+    assert_contains(
+        interval_model
+            .bounds(&[Interval::new(1.0, 2.0)], &[])
+            .unwrap(),
+        0.0,
+        0.0,
+    );
+
+    for (expression, expected_operation) in [
+        (x.log(), "Log"),
+        (x.powi(-1), "PowI"),
+        (atan2(&x, &x), "Atan2"),
+    ] {
+        assert!(
+            matches!(prepare(&expression).bounds(&[Interval::new(-1.0, 1.0)], &[]),
+            Err(IntervalError::Unresolved { operation, .. }) if operation == expected_operation)
+        );
+    }
+}
+
+#[test]
+fn encloses_aggregate_operations_and_verifies_complex_solves() {
+    let x = Expr::from(parameter!("x"));
+    let a = matrix([
+        [Expr::from(1.0), complex(0.0, 1.0)],
+        [3.0.into(), 4.0.into()],
+    ]);
+    let product = matmul(a, matrix([[2.0, 0.0], [1.0, 1.0]]));
+    let applied = matvec(&product, vector([x.clone(), 2.0.into()]));
+    let expression =
+        dot(vector([complex(0.0, 1.0), 1.0.into()]), applied) + product.matrix_element(1, 0);
+    assert_contains(
+        prepare(&expression)
+            .bounds(&[Interval::from(1.5)], &[])
+            .unwrap(),
+        29.5,
+        3.0,
+    );
+
+    let expression = solve(matrix([[complex(&x, 2.0)]]), vector([1.0])).component(0);
+    let bounds = prepare(&expression)
+        .bounds(&[Interval::new(0.9, 1.1)], &[])
+        .unwrap();
+    assert_contains(bounds, 0.2, -0.4);
+    assert!(bounds.re.inf() > 0.0 && bounds.im.sup() < 0.0);
+
+    let singular = solve(matrix([[x]]), vector([1.0])).component(0);
+    assert!(matches!(
+        prepare(&singular).bounds(&[Interval::new(-1.0, 1.0)], &[]),
+        Err(IntervalError::Unresolved {
+            operation: "Solve",
+            ..
+        })
+    ));
+}
+
+#[test]
+fn preserves_real_part_semantics_for_scalar_operands() {
+    let x = Expr::from(parameter!("x"));
+    let extracted = vector([x]).component(0);
+    let expression = complex(&extracted, complex(2.0, 3.0));
+    let bounds = prepare(&expression)
+        .bounds(&[Interval::new(1.0, 2.0)], &[])
+        .unwrap();
+    assert_eq!(bounds.re.bounds(), (1.0, 2.0));
+    assert_eq!(bounds.im.bounds(), (2.0, 2.0));
+    let angle = prepare(&atan2(complex(1.0, 4.0), extracted));
+    assert_contains(
+        angle.bounds(&[Interval::from(1.0)], &[]).unwrap(),
+        std::f64::consts::FRAC_PI_4,
+        0.0,
+    );
+}
+
+#[test]
+fn binds_parameter_support_and_typed_event_inputs() {
+    let phi = Expr::from(parameter!("phi", bounds: (-2.0, 2.0), periodic));
+    let fixed = Expr::from(parameter!("fixed", 3.0));
+    let energy = event_p4_component("p", P4Component::E);
+    let scalar = event_scalar("x");
+    let model = prepare(&(&phi + &fixed + &energy * &scalar + &scalar));
+    let support = model.parameter_domain().unwrap();
+    assert_eq!(support[0].bounds(), (-2.0, 2.0));
+    assert_eq!(
+        model.required_event_inputs(),
+        &[
+            EventInput::P4("p".into(), P4Component::E),
+            EventInput::Scalar("x".into())
+        ]
+    );
+    let event_box = [Interval::new(1.0, 2.0), Interval::new(3.0, 4.0)];
+    let bounds = model.bounds(&support, &event_box).unwrap();
+    assert_eq!(bounds.re.bounds(), (7.0, 17.0));
+    let overridden = model
+        .bounds(&[Interval::new(-3.0, 2.0)], &event_box)
+        .unwrap();
+    assert_eq!(overridden.re.bounds(), (6.0, 17.0));
+    let unbounded = model.bounds(&[Interval::ENTIRE], &event_box).unwrap();
+    assert_eq!(unbounded.re.bounds(), (f64::NEG_INFINITY, f64::INFINITY));
+    assert!(matches!(
+        model.bounds(&[Interval::EMPTY], &event_box),
+        Err(IntervalError::Input(_))
+    ));
+    assert!(matches!(
+        model.bounds(&support, &[]),
+        Err(IntervalError::Input(_))
+    ));
+
+    let schema = Arc::new(Schema::new(["p"], ["x"], false).unwrap());
+    let batch = EventBatch::from_events(
+        schema,
+        [
+            OwnedEvent::weighted(vec![RealVec4::new(5.0, 0.0, 0.0, 0.0)], vec![2.0], 1.0),
+            OwnedEvent::weighted(vec![RealVec4::new(7.0, 0.0, 0.0, 0.0)], vec![0.0], 1.0),
+        ],
+    )
+    .unwrap();
+    let batch_bounds = model.bounds_batch(&[Interval::from(2.0)], &batch).unwrap();
+    assert_eq!(batch_bounds[0].re.bounds(), (17.0, 17.0));
+    assert_eq!(batch_bounds[1].re.bounds(), (5.0, 5.0));
+    let dataset = Dataset::from_batch(batch).chunked(1).unwrap();
+    let reciprocal = prepare(&(1.0 / scalar));
+    assert!(matches!(
+        reciprocal.bounds_dataset(&[], &dataset),
+        Err(IntervalError::Unresolved {
+            operation: "Div",
+            row: Some(1),
+            ..
+        })
+    ));
+    assert!(matches!(
+        prepare(&event_scalar("missing")).bounds_dataset(&[], &dataset),
+        Err(IntervalError::Input(_))
+    ));
+}
+
+#[test]
+fn propagates_unbounded_parameter_defaults() {
+    let x = Expr::from(parameter!("x"));
+    let y = Expr::from(parameter!("y", bounds: (0.0, None)));
+    let model = prepare(&(&x.sin() + &y.exp()));
+    let defaults = model.parameter_domain().unwrap();
+    assert_eq!(defaults[0].bounds(), (f64::NEG_INFINITY, f64::INFINITY));
+    assert_eq!(defaults[1].bounds(), (0.0, f64::INFINITY));
+    assert_eq!(
+        model.bounds(&defaults, &[]).unwrap().re.bounds(),
+        (0.0, f64::INFINITY)
+    );
+    let reciprocal = prepare(&(1.0 / &x));
+    assert!(matches!(
+        reciprocal.bounds(&[Interval::ENTIRE], &[]),
+        Err(IntervalError::Unresolved {
+            operation: "Div",
+            ..
+        })
+    ));
+}
+
+#[test]
+fn bounded_cas_tightens_total_expressions_and_keeps_partial_operations() {
+    let x = Expr::from(parameter!("x"));
+    let trig_identity = |argument: &Expr| argument.sin().powi(2) + argument.cos().powi(2);
+    let expression = trig_identity(&x);
+    let domain = [Interval::ENTIRE];
+    let bounded = prepare(&expression).bounds(&domain, &[]).unwrap();
+    assert_eq!(bounded.re.bounds(), (1.0, 1.0));
+
+    let raw = CompiledModel::from_expr_with_options(
+        &expression,
+        &CompileOptions::without_optimizations(),
+    )
+    .unwrap();
+    let raw = IntervalModel::prepare(&raw)
+        .unwrap()
+        .bounds(&domain, &[])
+        .unwrap();
+    assert_eq!(raw.re.bounds(), (0.0, 2.0));
+
+    let partial = prepare(&trig_identity(&x.log()));
+    assert!(matches!(
+        partial.bounds(&domain, &[]),
+        Err(IntervalError::Unresolved {
+            operation: "Log",
+            ..
+        })
+    ));
+
+    let quotient = prepare(&(Expr::from(1.0) / 3.0)).bounds(&[], &[]).unwrap();
+    assert!(quotient.re.inf() < quotient.re.sup());
+    assert!(quotient.re.contains(1.0 / 3.0));
+
+    let event = event_scalar("x");
+    let cancelled = prepare(&(&event - &event));
+    assert_eq!(
+        cancelled.required_event_inputs(),
+        &[EventInput::Scalar("x".into())]
+    );
+    assert_eq!(
+        cancelled
+            .bounds(&[], &[Interval::new(-1.0, 1.0)])
+            .unwrap()
+            .re
+            .bounds(),
+        (0.0, 0.0)
+    );
+}

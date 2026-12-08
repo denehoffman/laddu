@@ -32,6 +32,53 @@ Use `f64` as the numerical validation baseline. Before adopting `f32`, compare
 objective values, gradients, fitted parameters, and projections on the real
 analysis workload.
 
+## Interval model bounds
+
+Use `Model.evaluate_bounded` to enclose the mathematical source expression over
+a box of free parameters. The model builds its interval evaluator on first use
+and reuses it across calls.
+
+```python
+scale = ld.parameter("scale", bounds=(1.0, 2.0), initial=1.5)
+model = ld.Model(scale * ld.scalar("x"))
+# Use the declared scale bounds and evaluate over one box of event inputs.
+event = {"scalars": {"x": (3.0, 4.0)}}
+lo, hi = model.evaluate_bounded(event_bounds=event, real=True)
+# (lo, hi) == (3.0, 8.0)
+
+# Select a different scale interval for this call.
+lo, hi = model.evaluate_bounded(parameters={"scale": (2.0, 3.0)}, event_bounds=event, real=True)
+# (lo, hi) == (6.0, 12.0)
+```
+
+Pass `parameters` by free-parameter name or in `model.parameter_names` order.
+A number specifies a singleton. A pair replaces the model's interval for that
+call, and `None` leaves an endpoint unbounded. Omitted parameters use their
+declared bounds and are unbounded wherever no limit was declared. Fixed
+parameters use their declared values. Periodic parameters default to the
+closed canonical range. To evaluate a wrapped interval, split at the periodic
+seam and enclose each part.
+
+An event box can also contain four-momentum components, for example
+`{"p4": {"beam": {"e": (4.0, 5.0), "pz": (4.0, 5.0)}}}`. Supply the
+components the model reads. To vary parameters over a box for fixed events,
+pass a local dataset. Real results have shape `(n_events, 2)`. Complex results
+have shape `(n_events, 2, 2)` with real bounds followed by imaginary bounds.
+
+The bounds are outward-rounded. Repeated inputs and correlations can widen
+them, and subdivision can improve the enclosure. `IntervalDomainError` means
+an operation could not be verified over the entire box, for example when a
+denominator may vanish or a matrix solve could not be certified. These bounds
+cover the source expression after domain-preserving CAS rewrites, using
+principal complex branches for `sqrt` and `log`. At the negative-real cut, the
+axis takes the value from the upper half-plane. Equivalent rewrites can change
+enclosure width.
+
+When the model selects a single solve component and the matrix is independent
+of the free parameters, the evaluator can reuse a verified inverse row for
+matching matrix enclosures. A row that cannot be verified goes through the
+general verified solve.
+
 ## Memory planning
 
 Memory budgets accept byte counts, strings, or percentages:

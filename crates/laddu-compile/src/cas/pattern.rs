@@ -32,6 +32,7 @@ pub(super) enum Guard {
     Always,
     Real(&'static str),
     Nonzero(&'static str),
+    Total(&'static str),
     Scalar(&'static str),
     Zero(&'static str),
     Identity(&'static str),
@@ -46,6 +47,7 @@ pub(super) struct Rule {
     pub(super) right: Pattern,
     pub(super) bidirectional: bool,
     pub(super) guard: Guard,
+    pub(super) preserves_domain: bool,
 }
 
 impl Rule {
@@ -55,6 +57,7 @@ impl Rule {
         right: Pattern,
         bidirectional: bool,
         guard: Guard,
+        preserves_domain: bool,
     ) -> Self {
         Self {
             name,
@@ -62,6 +65,7 @@ impl Rule {
             right: right.flatten(),
             bidirectional,
             guard,
+            preserves_domain,
         }
     }
 }
@@ -260,6 +264,7 @@ impl Guard {
             Self::Always => true,
             Self::Real(name) => data(name).is_some_and(|facts| facts.number == NumberClass::Real),
             Self::Scalar(name) => data(name).is_some_and(|facts| is_scalar(facts.kind)),
+            Self::Total(name) => data(name).is_some_and(|facts| facts.total),
             Self::Zero(name) => bindings
                 .get(name, cas)
                 .is_some_and(|id| super::tensor::is_zero(cas, id)),

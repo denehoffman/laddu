@@ -7,6 +7,8 @@ mod backend;
 mod cpu;
 mod error;
 mod execution;
+/// Outward-rounded evaluation of model expressions over boxes.
+pub mod interval;
 #[cfg(feature = "jit")]
 mod jit;
 mod normalization;
@@ -20,6 +22,7 @@ pub use execution::{
     CpuOptions, Device, Execution, ExecutionOptions, GpuBackend, GpuDeviceSelector, GpuOptions,
     JitPolicy, NormalizationMode, Precision, ThreadPolicy,
 };
+pub use interval::{IntervalError, IntervalModel};
 pub use laddu_memory::{
     CapacitySource, DeviceIdentity, MemoryBudget, MemoryDecision, MemoryError, MemoryLease,
     MemoryPlan, MemoryPool, MemoryPoolReport, MemoryReport, MemoryResource, MemoryResourceKind,

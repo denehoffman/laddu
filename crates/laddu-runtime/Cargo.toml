@@ -25,6 +25,7 @@ laddu-kernel.workspace = true
 laddu-memory.workspace = true
 laddu-physics.workspace = true
 laddu-wgpu = { workspace = true, optional = true }
+maryada = { workspace = true, features = ["complex-linalg"] }
 mpi = { workspace = true, optional = true }
 nalgebra.workspace = true
 num.workspace = true

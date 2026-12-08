@@ -130,6 +130,8 @@ pub mod fit;
 pub mod generation;
 /// Python histogram container and filling operations.
 pub mod histogram;
+/// Python bindings for interval model evaluation.
+pub mod interval;
 /// Python format specifications and universal event-batch streaming.
 pub mod io;
 #[cfg(feature = "likelihood")]
@@ -233,6 +235,8 @@ macro_rules! laddu_python_module {
             };
             #[pymodule_export]
             use $crate::python::error::LadduError;
+            #[pymodule_export]
+            use $crate::python::interval::IntervalDomainError;
             #[pymodule_export]
             use $crate::python::error::{BootstrapFitError, FitDomainError};
             #[pymodule_export]

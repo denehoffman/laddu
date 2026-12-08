@@ -1,21 +1,25 @@
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    path::PathBuf,
+    sync::{Arc, OnceLock},
+};
 
 use laddu_compile::{CompileOptions, CompiledModel, OptimizationBudget};
 use laddu_expr::{ExprGraph, ExprNode, parameters::ParamState};
-use laddu_runtime::{Device, PreparedModel};
+use laddu_runtime::{Device, IntervalModel, PreparedModel};
 use numpy::{PyArray1, PyArray2};
 use pyo3::{
     IntoPyObjectExt,
     exceptions::{PyRuntimeError, PyTypeError, PyValueError},
     prelude::*,
-    types::{PyAny, PyDict},
+    types::{PyAny, PyDict, PyMapping},
 };
 
 use super::{
     data::PyDataset,
     error::to_py_err,
     expr::PyExpr,
-    float_vec,
+    float_vec, interval,
     parameters::{PyParameterSpec, PyParameterUpdate},
     runtime::PyExecution,
     visualization::{
@@ -74,6 +78,7 @@ pub fn model_free_values(model: &CompiledModel, values: &Bound<'_, PyAny>) -> Py
 /// ['slope']
 pub struct PyModel {
     pub(crate) inner: CompiledModel,
+    interval: Arc<OnceLock<Result<IntervalModel, String>>>,
 }
 
 fn compile_options(exact_solver_seconds: f64) -> PyResult<CompileOptions> {
@@ -91,6 +96,20 @@ fn compile_options(exact_solver_seconds: f64) -> PyResult<CompileOptions> {
 }
 
 impl PyModel {
+    fn from_compiled(inner: CompiledModel) -> Self {
+        Self {
+            inner,
+            interval: Arc::new(OnceLock::new()),
+        }
+    }
+
+    fn interval_model(&self) -> PyResult<&IntervalModel> {
+        self.interval
+            .get_or_init(|| IntervalModel::prepare(&self.inner).map_err(|err| err.to_string()))
+            .as_ref()
+            .map_err(to_py_err)
+    }
+
     fn validate_without_dataset(&self, device: &Device) -> PyResult<()> {
         if matches!(device, Device::Gpu(_)) {
             return Err(to_py_err(
@@ -125,13 +144,66 @@ impl PyModel {
     #[new]
     #[pyo3(signature = (expr, *, exact_solver_seconds=0.0))]
     fn new(expr: &PyExpr, exact_solver_seconds: f64) -> PyResult<Self> {
-        Ok(Self {
-            inner: CompiledModel::from_expr_with_options(
+        Ok(Self::from_compiled(
+            CompiledModel::from_expr_with_options(
                 &expr.inner,
                 &compile_options(exact_solver_seconds)?,
             )
             .map_err(to_py_err)?,
-        })
+        ))
+    }
+
+    /// Enclose the model with outward-rounded interval arithmetic.
+    ///
+    /// The model builds and retains its interval evaluator on the first call.
+    ///
+    /// Parameters
+    /// ----------
+    /// dataset : Dataset or None
+    ///     Local dataset whose input columns supply one fixed event per row.
+    /// parameters : sequence, mapping, or None
+    ///     Overrides for this call, in :attr:`parameter_names` order or keyed by
+    ///     free-parameter name. Supply a number for a singleton or a pair of
+    ///     endpoints. ``None`` leaves that endpoint unbounded. Omitted
+    ///     parameters use their declared bounds, with missing limits unbounded.
+    /// event_bounds : mapping or None
+    ///     One event box with finite endpoints, for example
+    ///     ``{'scalars': {'x': (0., 1.)}, 'p4': {'beam': {'e': (4., 5.)}}}``.
+    ///     Four-momentum components are ``e``, ``px``, ``py``, and ``pz``.
+    ///     Supply either an event box or a dataset when the model needs event inputs.
+    /// real : bool
+    ///     Return the enclosure of the real component only.
+    ///
+    /// Returns
+    /// -------
+    /// tuple or numpy.ndarray
+    ///     A pair ``(lo, hi)`` with ``real=True``. A complex result is
+    ///     ``((re_lo, re_hi), (im_lo, im_hi))``. Dataset results are float64
+    ///     arrays of shape ``(n, 2)`` or ``(n, 2, 2)``, respectively.
+    ///
+    /// Raises
+    /// ------
+    /// LadduError
+    ///     Input bounds or event data are incompatible with the model.
+    /// IntervalDomainError
+    ///     An operation or solve could not be verified over the entire box.
+    #[pyo3(signature = (dataset=None, *, parameters=None, event_bounds=None, real=false))]
+    fn evaluate_bounded<'py>(
+        &self,
+        py: Python<'py>,
+        dataset: Option<&PyDataset>,
+        parameters: Option<&Bound<'_, PyAny>>,
+        event_bounds: Option<&Bound<'_, PyMapping>>,
+        real: bool,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        interval::evaluate(
+            self.interval_model()?,
+            py,
+            dataset,
+            parameters,
+            event_bounds,
+            real,
+        )
     }
 
     /// Serialize the source expression graph to JSON.
@@ -144,13 +216,10 @@ impl PyModel {
     #[pyo3(signature = (json, *, exact_solver_seconds=0.0))]
     fn from_json(json: &str, exact_solver_seconds: f64) -> PyResult<Self> {
         let graph: ExprGraph = super::from_json(json)?;
-        Ok(Self {
-            inner: CompiledModel::from_graph_with_options(
-                graph,
-                &compile_options(exact_solver_seconds)?,
-            )
-            .map_err(to_py_err)?,
-        })
+        Ok(Self::from_compiled(
+            CompiledModel::from_graph_with_options(graph, &compile_options(exact_solver_seconds)?)
+                .map_err(to_py_err)?,
+        ))
     }
 
     #[getter]
@@ -375,15 +444,14 @@ impl PyModel {
     ///     If the projected expression cannot be compiled.
     #[pyo3(signature = (tags, *, exact_solver_seconds=0.0))]
     fn projection(&self, tags: Vec<String>, exact_solver_seconds: f64) -> PyResult<Self> {
-        Ok(Self {
-            inner: self
-                .inner
+        Ok(Self::from_compiled(
+            self.inner
                 .project_tags_with_options(
                     tags.iter().map(String::as_str),
                     &compile_options(exact_solver_seconds)?,
                 )
                 .map_err(to_py_err)?,
-        })
+        ))
     }
 
     /// Apply a batch of parameter edits and return a recompiled model.
@@ -428,12 +496,11 @@ impl PyModel {
                 ))
             })
             .collect::<PyResult<Vec<_>>>()?;
-        Ok(Self {
-            inner: self
-                .inner
+        Ok(Self::from_compiled(
+            self.inner
                 .with_parameters_with_options(updates, &compile_options(exact_solver_seconds)?)
                 .map_err(to_py_err)?,
-        })
+        ))
     }
 
     #[pyo3(signature = (
