@@ -124,8 +124,8 @@ pub mod prelude {
     #[cfg(feature = "fit")]
     pub use laddu_fit::{
         AnalysisSnapshot, BoundFitState, FailedReplica, FitArtifact, FitDiagnostics,
-        FitEnsembleArtifact, FitError, FitOutcome, FitProblem, FitResult, MinimizationResult,
-        StochasticFitProblem, ganesh,
+        FitEnsembleArtifact, FitError, FitOutcome, FitProblem, FitResult, InformationCriteria,
+        MinimizationResult, StochasticFitProblem, ganesh,
     };
     #[cfg(feature = "generation")]
     pub use laddu_generation::{
@@ -139,11 +139,11 @@ pub mod prelude {
     #[cfg(feature = "likelihood")]
     pub use laddu_likelihood::{
         AreaUnit, Axis, BinnedEstimate, BootstrapFitError, CombinationMember, CrossSection,
-        CrossSectionProjection, Ensemble, Estimate, ExtendedNllTerm, IntensityIntegrals,
-        LassoPenalty, Likelihood, LikelihoodError, LikelihoodEvaluation, LikelihoodName,
-        LikelihoodProjection, LikelihoodResult, LikelihoodTerm, Luminosity, NllTerm, Objective,
-        Projection, RateClosure, RateClosureStatus, RidgePenalty, StochasticObjective, Yield,
-        next_uncertainty_source_id,
+        CrossSectionProjection, DataLikelihood, Ensemble, Estimate, ExtendedNllTerm,
+        GaussianLikelihoodTerm, GaussianNllTerm, GaussianPrior, IntensityIntegrals, LassoPenalty,
+        Likelihood, LikelihoodError, LikelihoodEvaluation, LikelihoodName, LikelihoodProjection,
+        LikelihoodResult, LikelihoodTerm, Luminosity, NllTerm, Objective, Projection, RateClosure,
+        RateClosureStatus, RidgePenalty, StochasticObjective, Yield, next_uncertainty_source_id,
     };
     pub use laddu_physics::quantum::builtin as particles;
     pub use laddu_physics::{

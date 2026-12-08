@@ -5,6 +5,9 @@ independent angular model is fitted in each interval. The model itself is not a
 "binned model": the likelihood still evaluates individual events within every
 bin.
 
+For measured bin contents with error bars, use a
+[Gaussian likelihood over bins](likelihoods.md#combine-event-data-and-bins-with-error-bars).
+
 A mass-independent analysis is a common example. With angular basis functions
 $\psi_a(\Omega)$,
 
@@ -77,3 +80,30 @@ Report each interval's edges, event and effective accepted-MC statistics,
 fitted complex coefficients, uncertainty, fit status, and phase convention.
 Do not draw a smooth resonance curve through the points as though a resonance
 line shape had been fitted.
+
+## Combine information criteria from separate fits
+
+For disjoint observations with independent fitted parameters, add the
+`InformationCriteria` objects from the bin fits. This sums the data objectives,
+free-parameter counts, and observation counts before calculating the scores.
+
+```python
+combined = ld.InformationCriteria(0.0, 0, 0)
+for bin_fit in bin_fits:
+    criteria = bin_fit.information_criteria
+    if criteria is None:
+        raise ValueError("A bin fit is missing information criteria inputs")
+    combined += criteria
+
+print(combined.data_objective, combined.n_free_parameters, combined.n_observations)
+print(combined.aic, combined.bic)
+```
+
+With disjoint parameters, AIC is additive. The combined BIC uses the log of the
+total observation count for every free parameter. Summing the individual BIC
+values would apply each bin's count to its own parameters. For models with
+shared parameters or a common auxiliary measurement, use a joint likelihood
+that includes each measurement once.
+
+In Rust, combine `fit.information_criteria()` values with `+` or collect them
+with `Iterator::sum::<InformationCriteria>()`.

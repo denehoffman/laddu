@@ -9,7 +9,9 @@
 pub use ganesh;
 
 use std::{
+    iter::Sum,
     marker::PhantomData,
+    ops::Add,
     sync::atomic::{AtomicU64, Ordering},
 };
 
@@ -21,7 +23,9 @@ use ganesh::traits::{
 use ganesh::{LinearAlgebra, RealScalar, Vector};
 use ganesh::{NalgebraProvider, core::MinimizationSummary};
 use laddu_expr::parameters::{ParamLayout, Parameter};
-use laddu_likelihood::{LikelihoodError, LikelihoodEvaluation, Objective, StochasticObjective};
+use laddu_likelihood::{
+    DataLikelihood, LikelihoodError, LikelihoodEvaluation, Objective, StochasticObjective,
+};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -99,12 +103,147 @@ impl FitDiagnostics {
     }
 }
 
+/// Information criteria and their inputs at a fit endpoint.
+///
+/// Addition combines independent datasets with disjoint free parameters.
+/// Both scores are calculated from the combined inputs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct InformationCriteria {
+    data_objective: f64,
+    n_free_parameters: usize,
+    n_observations: usize,
+}
+
+impl InformationCriteria {
+    /// Construct criteria from a finite data objective in `-2 ln L` units and its counts.
+    /// Returns `None` for a nonfinite objective.
+    pub fn new(
+        data_objective: f64,
+        n_free_parameters: usize,
+        n_observations: usize,
+    ) -> Option<Self> {
+        data_objective.is_finite().then_some(Self {
+            data_objective,
+            n_free_parameters,
+            n_observations,
+        })
+    }
+
+    /// Data contribution at the fitted parameters in `-2 ln L` units, excluding penalties.
+    pub const fn data_objective(&self) -> f64 {
+        self.data_objective
+    }
+
+    /// Number of free parameters used by the criteria.
+    pub const fn n_free_parameters(&self) -> usize {
+        self.n_free_parameters
+    }
+
+    /// Number of observed event rows before weighting plus independent auxiliary measurements.
+    pub const fn n_observations(&self) -> usize {
+        self.n_observations
+    }
+
+    /// Data objective plus twice the free-parameter count, if there are observations.
+    pub fn aic(&self) -> Option<f64> {
+        (self.n_observations > 0)
+            .then_some(self.data_objective + 2.0 * self.n_free_parameters as f64)
+    }
+
+    /// Data objective plus the free-parameter count times the log of the observation count.
+    /// Returns `None` if there are no observations.
+    pub fn bic(&self) -> Option<f64> {
+        (self.n_observations > 0).then(|| {
+            self.data_objective + self.n_free_parameters as f64 * (self.n_observations as f64).ln()
+        })
+    }
+
+    /// Add inputs from an independent fit, returning `None` on numeric overflow.
+    pub fn checked_add(self, other: Self) -> Option<Self> {
+        Self::new(
+            self.data_objective + other.data_objective,
+            self.n_free_parameters
+                .checked_add(other.n_free_parameters)?,
+            self.n_observations.checked_add(other.n_observations)?,
+        )
+    }
+}
+
+impl Add for InformationCriteria {
+    type Output = Self;
+
+    /// Add inputs from an independent fit.
+    ///
+    /// # Panics
+    /// Panics on numeric overflow. Use [`Self::checked_add`] to handle overflow.
+    fn add(self, other: Self) -> Self {
+        self.checked_add(other)
+            .expect("combined information criteria inputs exceed their numeric range")
+    }
+}
+
+impl Sum for InformationCriteria {
+    fn sum<I: Iterator<Item = Self>>(criteria: I) -> Self {
+        criteria.fold(
+            Self {
+                data_objective: 0.0,
+                n_free_parameters: 0,
+                n_observations: 0,
+            },
+            Add::add,
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+struct StoredInformationCriteria {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    data_objective: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    n_observations: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    aic: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bic: Option<f64>,
+}
+
+impl StoredInformationCriteria {
+    fn from_data_likelihood(data: DataLikelihood, free_parameters: usize) -> Option<Self> {
+        let criteria = InformationCriteria::new(data.value, free_parameters, data.observations)?;
+        Some(Self {
+            data_objective: Some(data.value),
+            n_observations: Some(data.observations),
+            aic: criteria.aic(),
+            bic: criteria.bic(),
+        })
+    }
+
+    fn inputs(self, n_free_parameters: usize) -> Option<InformationCriteria> {
+        InformationCriteria::new(
+            self.data_objective?,
+            n_free_parameters,
+            self.n_observations?,
+        )
+    }
+
+    fn aic(self, n_free_parameters: usize) -> Option<f64> {
+        self.inputs(n_free_parameters)
+            .map_or(self.aic, |criteria| criteria.aic())
+    }
+
+    fn bic(self, n_free_parameters: usize) -> Option<f64> {
+        self.inputs(n_free_parameters)
+            .map_or(self.bic, |criteria| criteria.bic())
+    }
+}
+
 /// A deterministic minimization result owned by `laddu`.
 #[derive(Clone)]
 pub struct MinimizationResult {
     parameter_names: Vec<String>,
     values: Vec<f64>,
     objective: f64,
+    information_criteria: Option<StoredInformationCriteria>,
     outcome: FitOutcome,
     terminal_message: String,
     covariance: Option<Vec<Vec<f64>>>,
@@ -125,18 +264,25 @@ impl MinimizationResult {
         objective: &O,
         parameter_names: &[String],
     ) -> FitResult<Self> {
-        let (values, value) = validate_endpoint(objective, &summary.x.to_vec())?;
+        let values = canonical_endpoint(objective, &summary.x.to_vec())?;
+        let (value, data) = objective.value_with_data_likelihood(&values)?;
+        let value = finite_objective(value)?;
+        let information_criteria = data
+            .and_then(|data| StoredInformationCriteria::from_data_likelihood(data, values.len()));
         summary.x = Vector::from_vec(values);
         summary.fx = value;
         summary.evals.record_f();
-        Ok(Self::from_ganesh(summary, parameter_names))
+        let mut result = Self::from_ganesh(summary, parameter_names);
+        result.information_criteria = information_criteria;
+        Ok(result)
     }
 
     /// Build a stable result from a Ganesh summary for a `-2 ln L` objective.
     ///
     /// Ganesh reports inverse-Hessian covariance. This facade multiplies it
     /// by two (and its errors by sqrt(2)) for the likelihood convention, while
-    /// retaining the original dependency-specific summary unchanged.
+    /// retaining the original dependency-specific summary unchanged. Use
+    /// [`Self::from_objective`] to compute information criteria from a data likelihood.
     pub fn from_ganesh(
         summary: MinimizationSummary<f64, NalgebraProvider>,
         fallback_parameter_names: &[String],
@@ -184,6 +330,7 @@ impl MinimizationResult {
             parameter_names,
             values,
             objective: summary.fx,
+            information_criteria: None,
             outcome,
             terminal_message: summary.message.to_string(),
             covariance,
@@ -224,6 +371,7 @@ impl MinimizationResult {
             parameter_names: self.parameter_names.clone(),
             values: self.values.clone(),
             objective: self.objective,
+            information_criteria: self.information_criteria,
             outcome: self.outcome,
             terminal_message: self.terminal_message.clone(),
             diagnostics: self.diagnostics,
@@ -245,6 +393,20 @@ impl MinimizationResult {
     /// Final objective value.
     pub const fn objective(&self) -> f64 {
         self.objective
+    }
+    /// Information criteria and their inputs, when the data likelihood is available.
+    pub fn information_criteria(&self) -> Option<InformationCriteria> {
+        self.information_criteria?.inputs(self.values.len())
+    }
+    /// Akaike information criterion at the fitted endpoint, when data likelihood is available.
+    /// Adds twice the free-parameter count to the data objective.
+    pub fn aic(&self) -> Option<f64> {
+        self.information_criteria?.aic(self.values.len())
+    }
+    /// Bayesian information criterion using the observation count, when available.
+    /// Adds the free-parameter count times the log of the observation count to the data objective.
+    pub fn bic(&self) -> Option<f64> {
+        self.information_criteria?.bic(self.values.len())
     }
     /// Terminal fit outcome.
     pub const fn outcome(&self) -> FitOutcome {
@@ -287,6 +449,7 @@ pub struct FitArtifact {
     parameter_names: Vec<String>,
     values: Vec<f64>,
     objective: f64,
+    information_criteria: Option<StoredInformationCriteria>,
     outcome: FitOutcome,
     terminal_message: String,
     diagnostics: FitDiagnostics,
@@ -328,6 +491,18 @@ impl FitArtifact {
     /// Final objective value.
     pub const fn objective(&self) -> f64 {
         self.objective
+    }
+    /// Stored information criteria and their inputs, when available.
+    pub fn information_criteria(&self) -> Option<InformationCriteria> {
+        self.information_criteria?.inputs(self.values.len())
+    }
+    /// Stored Akaike information criterion, when available.
+    pub fn aic(&self) -> Option<f64> {
+        self.information_criteria?.aic(self.values.len())
+    }
+    /// Stored Bayesian information criterion, when available.
+    pub fn bic(&self) -> Option<f64> {
+        self.information_criteria?.bic(self.values.len())
     }
     /// Preserved terminal outcome.
     pub const fn outcome(&self) -> FitOutcome {
@@ -518,6 +693,7 @@ impl FitArtifact {
             parameter_names: target_names,
             values,
             objective: self.objective,
+            information_criteria: self.information_criteria,
             outcome: self.outcome,
             migration: Vec::new(),
         })
@@ -606,6 +782,7 @@ impl FitArtifact {
             parameter_names: target_names,
             values,
             objective: self.objective,
+            information_criteria: self.information_criteria,
             outcome: self.outcome,
             migration,
         })
@@ -718,6 +895,7 @@ pub struct BoundFitState {
     parameter_names: Vec<String>,
     values: Vec<f64>,
     objective: f64,
+    information_criteria: Option<StoredInformationCriteria>,
     outcome: FitOutcome,
     migration: Vec<(String, String)>,
 }
@@ -982,6 +1160,8 @@ struct ArtifactManifest {
     likelihood_fingerprint: String,
     parameter_names: Vec<String>,
     objective: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    information_criteria: Option<StoredInformationCriteria>,
     outcome: String,
     terminal_message: String,
     diagnostics: [usize; 3],
@@ -1134,6 +1314,7 @@ impl FitArtifact {
             likelihood_fingerprint: self.likelihood_fingerprint.clone(),
             parameter_names: self.parameter_names.clone(),
             objective: self.objective,
+            information_criteria: self.information_criteria,
             outcome: match self.outcome {
                 FitOutcome::Converged => "converged",
                 FitOutcome::NotConverged => "not_converged",
@@ -1457,6 +1638,7 @@ impl FitArtifact {
             parameter_names: manifest.parameter_names,
             values,
             objective: manifest.objective,
+            information_criteria: manifest.information_criteria,
             outcome: if manifest.outcome == "converged" {
                 FitOutcome::Converged
             } else if manifest.outcome == "not_converged" {
@@ -1493,6 +1675,18 @@ impl BoundFitState {
     pub const fn objective(&self) -> f64 {
         self.objective
     }
+    /// Preserved information criteria and inputs from the original fit, when available.
+    pub fn information_criteria(&self) -> Option<InformationCriteria> {
+        self.information_criteria?.inputs(self.values.len())
+    }
+    /// Preserved Akaike information criterion from the original fit, when available.
+    pub fn aic(&self) -> Option<f64> {
+        self.information_criteria?.aic(self.values.len())
+    }
+    /// Preserved Bayesian information criterion from the original fit, when available.
+    pub fn bic(&self) -> Option<f64> {
+        self.information_criteria?.bic(self.values.len())
+    }
     /// Preserved terminal outcome.
     pub const fn outcome(&self) -> FitOutcome {
         self.outcome
@@ -1518,16 +1712,26 @@ pub fn validate_endpoint<O: Objective + ?Sized>(
     objective: &O,
     free: &[f64],
 ) -> FitResult<(Vec<f64>, f64)> {
+    let values = canonical_endpoint(objective, free)?;
+    let value = finite_objective(objective.value(&values)?)?;
+    Ok((values, value))
+}
+
+fn canonical_endpoint<O: Objective + ?Sized>(objective: &O, free: &[f64]) -> FitResult<Vec<f64>> {
     let layout = objective.parameter_layout();
     let values = layout
         .wrap_periodic_free_values(free)
         .map_err(LikelihoodError::from)?;
     layout.validate_free_values_classified(&values)?;
-    let value = objective.value(&values)?;
-    if !value.is_finite() {
-        return Err(FitError::NonFiniteObjective(value));
+    Ok(values)
+}
+
+fn finite_objective(value: f64) -> FitResult<f64> {
+    if value.is_finite() {
+        Ok(value)
+    } else {
+        Err(FitError::NonFiniteObjective(value))
     }
-    Ok((values, value))
 }
 
 /// Adam-oriented adapter that draws reproducible event batches.
@@ -2004,6 +2208,25 @@ mod tests {
     use laddu_expr::parameters::Parameter;
     use laddu_likelihood::{LikelihoodEvaluation, LikelihoodResult};
     use std::sync::atomic::AtomicUsize;
+
+    #[test]
+    fn information_criteria_sum_inputs_before_calculating_scores() {
+        let left = InformationCriteria::new(10.0, 2, 12).unwrap();
+        let right = InformationCriteria::new(20.0, 3, 8).unwrap();
+        let empty = InformationCriteria::new(0.0, 0, 0).unwrap();
+        let combined: InformationCriteria = [left, right, empty].into_iter().sum();
+
+        assert_eq!(combined, left + right);
+        assert_eq!(combined.data_objective(), 30.0);
+        assert_eq!(combined.n_free_parameters(), 5);
+        assert_eq!(combined.n_observations(), 20);
+        assert_eq!(combined.aic(), Some(40.0));
+        assert_eq!(combined.bic(), Some(30.0 + 5.0 * 20.0_f64.ln()));
+        assert_eq!(empty.bic(), None);
+
+        let too_many_observations = InformationCriteria::new(1.0, 1, usize::MAX).unwrap();
+        assert_eq!(combined.checked_add(too_many_observations), None);
+    }
 
     #[derive(Debug)]
     struct Quadratic {

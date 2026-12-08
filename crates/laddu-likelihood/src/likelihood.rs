@@ -8,11 +8,14 @@ use std::{
 };
 
 use crate::{LikelihoodError, LikelihoodResult};
-use laddu_compile::{CompiledModel, ReductionPlan};
+use laddu_compile::{CompileError, CompiledModel, ReductionPlan};
 use laddu_data::data::Dataset;
 #[cfg(test)]
 use laddu_expr::parameters::ParamError;
-use laddu_expr::parameters::{ParamId, ParamLayout, ParamRegistry, ParamValues};
+use laddu_expr::{
+    Expr, ValueKind, event_scalar,
+    parameters::{ParamId, ParamLayout, ParamRegistry, ParamValues},
+};
 #[cfg(test)]
 use laddu_runtime::NormalizationMode;
 use laddu_runtime::{
@@ -205,6 +208,16 @@ pub trait Objective: Debug + Send + Sync {
     /// Returns [`LikelihoodError`] when the parameter vector is invalid or
     /// objective evaluation fails.
     fn value(&self, free_parameters: &[f64]) -> LikelihoodResult<f64>;
+    /// Evaluates the objective and, when available, its data likelihood.
+    ///
+    /// # Errors
+    /// Returns [`LikelihoodError`] when the objective cannot be evaluated.
+    fn value_with_data_likelihood(
+        &self,
+        free_parameters: &[f64],
+    ) -> LikelihoodResult<(f64, Option<DataLikelihood>)> {
+        Ok((self.value(free_parameters)?, None))
+    }
     /// Evaluates the objective and its gradient.
     ///
     /// # Errors
@@ -212,6 +225,15 @@ pub trait Objective: Debug + Send + Sync {
     /// Returns [`LikelihoodError`] when the parameter vector is invalid or
     /// objective or gradient evaluation fails.
     fn value_gradient(&self, free_parameters: &[f64]) -> LikelihoodResult<LikelihoodEvaluation>;
+}
+
+/// The observed-data contribution to a fit, for model comparison.
+#[derive(Clone, Copy, Debug)]
+pub struct DataLikelihood {
+    /// The data likelihood in `-2 ln L` units, excluding regularization.
+    pub value: f64,
+    /// Observation count across contributing datasets and auxiliary measurements.
+    pub observations: usize,
 }
 
 /// An objective that can provide an unbiased stochastic value and gradient.
@@ -398,6 +420,17 @@ pub trait LikelihoodTerm: Debug + Send + Sync {
     /// Returns this term as an intensity term when supported.
     fn as_intensity(&self) -> Option<&NllTerm> {
         None
+    }
+
+    /// Returns the number of observations represented by the term, without applying event weights.
+    /// `None` leaves the data contribution unspecified for model comparison.
+    fn observation_count(&self) -> Option<usize> {
+        Some(self.as_intensity()?.data().ok()?.stats().global_events())
+    }
+
+    /// Whether this contribution is excluded from the data likelihood.
+    fn is_penalty(&self) -> bool {
+        false
     }
 
     /// Reports whether this term determines an absolute expected event rate.
@@ -703,12 +736,21 @@ impl Likelihood {
     }
 
     fn nll_values(&self, params: &ParamValues) -> LikelihoodResult<f64> {
+        self.sum_nll_terms(params, |_, _| {})
+    }
+
+    fn sum_nll_terms(
+        &self,
+        params: &ParamValues,
+        mut visit: impl FnMut(&dyn LikelihoodTerm, f64),
+    ) -> LikelihoodResult<f64> {
         self.objective_evaluations.fetch_add(1, Ordering::Relaxed);
         check_params(&self.params, params)?;
-        self.terms.iter().try_fold(
-            0.0,
-            |sum, term| Ok(sum + term.nll(params, &self.execution)?),
-        )
+        self.terms.iter().try_fold(0.0, |sum, term| {
+            let value = term.nll(params, &self.execution)?;
+            visit(term.as_ref(), value);
+            Ok(sum + value)
+        })
     }
 
     /// Evaluates `-2 ln L` and its gradient from free or resolved parameter values.
@@ -967,6 +1009,30 @@ impl Objective for Likelihood {
 
     fn value(&self, free_parameters: &[f64]) -> LikelihoodResult<f64> {
         self.nll(free_parameters)
+    }
+
+    fn value_with_data_likelihood(
+        &self,
+        free_parameters: &[f64],
+    ) -> LikelihoodResult<(f64, Option<DataLikelihood>)> {
+        let params = self.params.values(free_parameters)?;
+        let mut data = Some(DataLikelihood {
+            value: 0.0,
+            observations: 0,
+        });
+        let mut has_data = false;
+        let value = self.sum_nll_terms(&params, |term, value| {
+            if !term.is_penalty() {
+                has_data = true;
+                data = data.and_then(|data| {
+                    Some(DataLikelihood {
+                        value: data.value + value,
+                        observations: data.observations.checked_add(term.observation_count()?)?,
+                    })
+                });
+            }
+        })?;
+        Ok((value, data.filter(|_| has_data)))
     }
 
     fn value_gradient(&self, free_parameters: &[f64]) -> LikelihoodResult<LikelihoodEvaluation> {
@@ -1817,7 +1883,7 @@ impl LikelihoodTerm for ExtendedNllTerm {
 /// Quadratic regularization `2 * lambda * sum(parameter^2)` in `-2 ln L` units.
 #[derive(Clone, Debug)]
 pub struct RidgePenalty {
-    inner: CpuParameterPenalty,
+    inner: CpuParameterTerm,
 }
 
 impl RidgePenalty {
@@ -1833,7 +1899,11 @@ impl RidgePenalty {
         lambda: f64,
     ) -> LikelihoodResult<Self> {
         Ok(Self {
-            inner: CpuParameterPenalty::new(name, parameter_names, lambda, PenaltyKind::Ridge)?,
+            inner: CpuParameterTerm::new(
+                name,
+                parameter_names,
+                ParameterTermKind::Ridge { lambda },
+            )?,
         })
     }
 }
@@ -1841,6 +1911,10 @@ impl RidgePenalty {
 impl LikelihoodTerm for RidgePenalty {
     fn name(&self) -> &str {
         self.inner.name()
+    }
+
+    fn is_penalty(&self) -> bool {
+        true
     }
 
     fn artifact_identity(&self) -> Option<String> {
@@ -1851,7 +1925,7 @@ impl LikelihoodTerm for RidgePenalty {
         &self,
         mapping: &HashMap<String, String>,
     ) -> Option<String> {
-        Some(self.inner.artifact_identity("ridge-v2", mapping))
+        Some(self.inner.artifact_identity(mapping))
     }
 
     fn bootstrap_clone(&self, _seed: u64) -> LikelihoodResult<Box<dyn LikelihoodTerm>> {
@@ -1887,7 +1961,7 @@ impl LikelihoodTerm for RidgePenalty {
 /// Absolute-value regularization `2 * lambda * sum(abs(parameter))` in `-2 ln L` units.
 #[derive(Clone, Debug)]
 pub struct LassoPenalty {
-    inner: CpuParameterPenalty,
+    inner: CpuParameterTerm,
 }
 
 impl LassoPenalty {
@@ -1903,7 +1977,11 @@ impl LassoPenalty {
         lambda: f64,
     ) -> LikelihoodResult<Self> {
         Ok(Self {
-            inner: CpuParameterPenalty::new(name, parameter_names, lambda, PenaltyKind::Lasso)?,
+            inner: CpuParameterTerm::new(
+                name,
+                parameter_names,
+                ParameterTermKind::Lasso { lambda },
+            )?,
         })
     }
 }
@@ -1911,6 +1989,10 @@ impl LassoPenalty {
 impl LikelihoodTerm for LassoPenalty {
     fn name(&self) -> &str {
         self.inner.name()
+    }
+
+    fn is_penalty(&self) -> bool {
+        true
     }
 
     fn artifact_identity(&self) -> Option<String> {
@@ -1921,7 +2003,7 @@ impl LikelihoodTerm for LassoPenalty {
         &self,
         mapping: &HashMap<String, String>,
     ) -> Option<String> {
-        Some(self.inner.artifact_identity("lasso-v2", mapping))
+        Some(self.inner.artifact_identity(mapping))
     }
 
     fn bootstrap_clone(&self, _seed: u64) -> LikelihoodResult<Box<dyn LikelihoodTerm>> {
@@ -1954,51 +2036,448 @@ impl LikelihoodTerm for LassoPenalty {
     }
 }
 
+/// A Gaussian prior on a named parameter already defined in the likelihood.
+///
+/// Its contribution is `((parameter - mean) / sigma)^2` in `-2 ln L` units.
+/// The fixed normalization constant is omitted.
+/// The contribution is excluded from the data objective used for AIC and BIC.
 #[derive(Clone, Debug)]
-struct CpuParameterPenalty {
+pub struct GaussianPrior {
+    inner: CpuParameterTerm,
+}
+
+impl GaussianPrior {
+    /// Create a prior with a fixed mean and standard deviation.
+    ///
+    /// # Errors
+    /// Returns [`LikelihoodError`] if the mean or sigma is nonfinite or sigma is nonpositive.
+    pub fn new(
+        name: impl Into<String>,
+        parameter: impl Into<String>,
+        mean: f64,
+        sigma: f64,
+    ) -> LikelihoodResult<Self> {
+        Ok(Self {
+            inner: CpuParameterTerm::new(
+                name,
+                [parameter],
+                ParameterTermKind::GaussianPrior { mean, sigma },
+            )?,
+        })
+    }
+}
+
+impl LikelihoodTerm for GaussianPrior {
+    fn name(&self) -> &str {
+        self.inner.name()
+    }
+
+    fn is_penalty(&self) -> bool {
+        true
+    }
+
+    fn artifact_identity(&self) -> Option<String> {
+        self.artifact_identity_with_parameter_map(&HashMap::new())
+    }
+
+    fn artifact_identity_with_parameter_map(
+        &self,
+        mapping: &HashMap<String, String>,
+    ) -> Option<String> {
+        Some(self.inner.artifact_identity(mapping))
+    }
+
+    fn bootstrap_clone(&self, _seed: u64) -> LikelihoodResult<Box<dyn LikelihoodTerm>> {
+        Ok(Box::new(self.clone()))
+    }
+
+    fn bootstrap_clone_is_prepared(&self) -> bool {
+        self.inner.global_params.is_some()
+    }
+
+    fn resolve(
+        &mut self,
+        global_params: Arc<ParamLayout>,
+        _execution: &Execution,
+    ) -> LikelihoodResult<()> {
+        self.inner.resolve(global_params)
+    }
+
+    fn nll(&self, params: &ParamValues, _execution: &Execution) -> LikelihoodResult<f64> {
+        self.inner.nll(params)
+    }
+
+    fn nll_with_gradient(
+        &self,
+        params: &ParamValues,
+        gradient: &mut [f64],
+        _execution: &Execution,
+    ) -> LikelihoodResult<f64> {
+        self.inner.nll_with_gradient(params, gradient)
+    }
+}
+
+/// An independent Gaussian auxiliary measurement of a named parameter.
+///
+/// Its data contribution is `((parameter - observed) / sigma)^2` in `-2 ln L`
+/// units, with the fixed normalization constant omitted. It counts as one observation.
+#[derive(Clone, Debug)]
+pub struct GaussianLikelihoodTerm {
+    inner: CpuParameterTerm,
+}
+
+impl GaussianLikelihoodTerm {
+    /// Create a likelihood term for an observed value with a fixed standard deviation.
+    /// The measured parameter must already be defined by another likelihood term.
+    ///
+    /// # Errors
+    /// Returns [`LikelihoodError`] if the observation or sigma is nonfinite or sigma is nonpositive.
+    pub fn new(
+        name: impl Into<String>,
+        parameter: impl Into<String>,
+        observed: f64,
+        sigma: f64,
+    ) -> LikelihoodResult<Self> {
+        Ok(Self {
+            inner: CpuParameterTerm::new(
+                name,
+                [parameter],
+                ParameterTermKind::GaussianLikelihood { observed, sigma },
+            )?,
+        })
+    }
+}
+
+impl LikelihoodTerm for GaussianLikelihoodTerm {
+    fn name(&self) -> &str {
+        self.inner.name()
+    }
+
+    fn observation_count(&self) -> Option<usize> {
+        Some(1)
+    }
+
+    fn artifact_identity(&self) -> Option<String> {
+        self.artifact_identity_with_parameter_map(&HashMap::new())
+    }
+
+    fn artifact_identity_with_parameter_map(
+        &self,
+        mapping: &HashMap<String, String>,
+    ) -> Option<String> {
+        Some(self.inner.artifact_identity(mapping))
+    }
+
+    fn bootstrap_clone(&self, _seed: u64) -> LikelihoodResult<Box<dyn LikelihoodTerm>> {
+        Ok(Box::new(self.clone()))
+    }
+
+    fn bootstrap_clone_is_prepared(&self) -> bool {
+        self.inner.global_params.is_some()
+    }
+
+    fn resolve(
+        &mut self,
+        global_params: Arc<ParamLayout>,
+        _execution: &Execution,
+    ) -> LikelihoodResult<()> {
+        self.inner.resolve(global_params)
+    }
+
+    fn nll(&self, params: &ParamValues, _execution: &Execution) -> LikelihoodResult<f64> {
+        self.inner.nll(params)
+    }
+
+    fn nll_with_gradient(
+        &self,
+        params: &ParamValues,
+        gradient: &mut [f64],
+        _execution: &Execution,
+    ) -> LikelihoodResult<f64> {
+        self.inner.nll_with_gradient(params, gradient)
+    }
+}
+
+/// A Gaussian likelihood for one real model prediction per observed bin.
+///
+/// The dataset supplies the model inputs, a measured value, and a fixed standard
+/// deviation for each bin. The objective sums squared pulls and counts each bin
+/// as one observation, assuming independent errors. The model supplies the bin
+/// prediction, which may use bin centers or explicitly account for bin edges.
+#[derive(Clone)]
+pub struct GaussianNllTerm {
+    name: LikelihoodName,
+    squared_pull: CompiledModel,
+    data: Dataset,
+    prepared: Option<Arc<PreparedGaussianNll>>,
+}
+
+struct PreparedGaussianNll {
+    projection: ParamProjection,
+    plan: PreparedModel,
+    data: PreparedDataset,
+}
+
+impl Debug for GaussianNllTerm {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("GaussianNllTerm")
+            .field("name", &self.name)
+            .field("prepared", &self.prepared.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl GaussianNllTerm {
+    /// Construct a term using two scalar dataset columns for observations and errors.
+    /// The dataset must use unit row weights. Errors are supplied by the sigma column.
+    ///
+    /// # Errors
+    /// Returns [`LikelihoodError`] for an invalid prediction, missing columns, nonfinite
+    /// observations, nonpositive or nonfinite errors, or nonunit row weights.
+    pub fn new(
+        name: impl Into<String>,
+        model: &CompiledModel,
+        data: &Dataset,
+        observed: &str,
+        sigma: &str,
+    ) -> LikelihoodResult<Self> {
+        let name = LikelihoodName::new(name);
+        let invalid = |message: String| LikelihoodError::InvalidGaussianData {
+            term: name.as_str().to_owned(),
+            message,
+        };
+        if !model
+            .facts()
+            .get(model.graph().root())
+            .is_some_and(|facts| facts.value_kind == ValueKind::Real)
+        {
+            return Err(invalid(
+                "the model must predict a real scalar per bin".into(),
+            ));
+        }
+        let schema = data.schema()?;
+        let observed_index = schema
+            .scalar_index(observed)
+            .ok_or_else(|| invalid(format!("missing observation column `{observed}`")))?;
+        let sigma_index = schema
+            .scalar_index(sigma)
+            .ok_or_else(|| invalid(format!("missing error column `{sigma}`")))?;
+        let mut offset = 0;
+        for batch in data.batches()? {
+            let batch = batch?;
+            for (row, (&value, &error)) in batch
+                .scalar_column(observed_index)
+                .iter()
+                .zip(batch.scalar_column(sigma_index))
+                .enumerate()
+            {
+                if !value.is_finite() || !error.is_finite() || error <= 0.0 {
+                    return Err(invalid(format!(
+                        "bin {} requires a finite observation and a positive finite sigma, got {value} and {error}",
+                        offset + row,
+                    )));
+                }
+                if batch.weights_at(row) != 1.0 {
+                    return Err(invalid(format!(
+                        "bin {} must have unit row weight",
+                        offset + row
+                    )));
+                }
+            }
+            offset += batch.len();
+        }
+        let prediction =
+            Expr::from_graph(model.source_graph().clone()).map_err(CompileError::from)?;
+        let pull = (prediction - event_scalar(observed)) / event_scalar(sigma);
+        Ok(Self {
+            name,
+            squared_pull: CompiledModel::from_expr(&pull.norm_sqr())?,
+            data: data.clone(),
+            prepared: None,
+        })
+    }
+
+    fn prepared(&self) -> LikelihoodResult<&PreparedGaussianNll> {
+        self.prepared
+            .as_deref()
+            .ok_or_else(|| LikelihoodError::UnresolvedTerm(self.name().to_owned()))
+    }
+}
+
+impl LikelihoodTerm for GaussianNllTerm {
+    fn name(&self) -> &str {
+        self.name.as_str()
+    }
+
+    fn observation_count(&self) -> Option<usize> {
+        Some(self.prepared.as_ref()?.data.stats().global_events())
+    }
+
+    fn artifact_identity(&self) -> Option<String> {
+        self.artifact_identity_with_parameter_map(&HashMap::new())
+    }
+
+    fn artifact_identity_with_parameter_map(
+        &self,
+        mapping: &HashMap<String, String>,
+    ) -> Option<String> {
+        Some(format!(
+            "gaussian-data-v1:{}:{}",
+            self.name(),
+            model_artifact_identity(&self.squared_pull, mapping)?
+        ))
+    }
+
+    fn append_diagnostics(&self, diagnostics: &mut Vec<DatasetDiagnostics>) {
+        if let Some(prepared) = &self.prepared {
+            diagnostics.push(DatasetDiagnostics {
+                term: self.name().to_owned(),
+                role: DatasetRole::Observed,
+                stats: *prepared.data.stats(),
+                precomputed_normalization: false,
+                normalization: None,
+                source_traversals: self.data.source_traversals(),
+            });
+        }
+    }
+
+    fn bootstrap_clone(&self, _seed: u64) -> LikelihoodResult<Box<dyn LikelihoodTerm>> {
+        Ok(Box::new(self.clone()))
+    }
+
+    fn bootstrap_clone_is_prepared(&self) -> bool {
+        self.prepared.is_some()
+    }
+
+    fn register_params(&self, registry: &mut ParamRegistry) -> LikelihoodResult<()> {
+        for spec in self.squared_pull.params().specs() {
+            registry.register(spec.clone())?;
+        }
+        Ok(())
+    }
+
+    fn resolve(
+        &mut self,
+        global_params: Arc<ParamLayout>,
+        execution: &Execution,
+    ) -> LikelihoodResult<()> {
+        let projection =
+            ParamProjection::new(global_params, self.squared_pull.params(), self.name())?;
+        let plan = PreparedModel::prepare(&self.squared_pull, execution)?;
+        let data = plan.prepare_dataset(execution, &self.data)?;
+        self.prepared = Some(Arc::new(PreparedGaussianNll {
+            projection,
+            plan,
+            data,
+        }));
+        Ok(())
+    }
+
+    fn nll(&self, params: &ParamValues, execution: &Execution) -> LikelihoodResult<f64> {
+        let prepared = self.prepared()?;
+        let local = prepared.projection.project(params)?;
+        Ok(prepared.plan.reduce(
+            execution,
+            &local,
+            &prepared.data,
+            ReductionPlan::weighted_nonnegative_real(),
+        )?)
+    }
+
+    fn nll_with_gradient(
+        &self,
+        params: &ParamValues,
+        gradient: &mut [f64],
+        execution: &Execution,
+    ) -> LikelihoodResult<f64> {
+        let prepared = self.prepared()?;
+        let local = prepared.projection.project(params)?;
+        let (value, local_gradient) = prepared
+            .plan
+            .reduce_with_gradient(
+                execution,
+                &local,
+                &prepared.data,
+                ReductionPlan::weighted_nonnegative_real(),
+            )?
+            .into_parts();
+        prepared
+            .projection
+            .scatter_gradient(&local_gradient, gradient)?;
+        Ok(value)
+    }
+}
+
+#[derive(Clone, Debug)]
+struct CpuParameterTerm {
     name: LikelihoodName,
     parameter_names: Vec<String>,
     parameter_ids: Vec<ParamId>,
     global_params: Option<Arc<ParamLayout>>,
-    lambda: f64,
-    kind: PenaltyKind,
+    kind: ParameterTermKind,
 }
 
-impl CpuParameterPenalty {
-    fn artifact_identity(&self, kind: &str, mapping: &HashMap<String, String>) -> String {
+impl CpuParameterTerm {
+    fn artifact_identity(&self, mapping: &HashMap<String, String>) -> String {
+        let (kind, config) = match self.kind {
+            ParameterTermKind::Ridge { lambda } => ("ridge-v2", lambda.to_bits().to_string()),
+            ParameterTermKind::Lasso { lambda } => ("lasso-v2", lambda.to_bits().to_string()),
+            ParameterTermKind::GaussianPrior { mean, sigma } => (
+                "gaussian-prior-v1",
+                format!("{}:{}", mean.to_bits(), sigma.to_bits()),
+            ),
+            ParameterTermKind::GaussianLikelihood { sigma, .. } => {
+                // The observed value is excluded from the structural fingerprint.
+                ("gaussian-auxiliary-v1", sigma.to_bits().to_string())
+            }
+        };
         let mut names = self
             .parameter_names
             .iter()
             .map(|name| mapping.get(name).unwrap_or(name).clone())
             .collect::<Vec<_>>();
         names.sort();
-        format!(
-            "{kind}:{}:{}:{}",
-            self.name(),
-            self.lambda.to_bits(),
-            names.join("\u{1f}")
-        )
+        format!("{kind}:{}:{config}:{}", self.name(), names.join("\u{1f}"))
     }
 
     fn new(
         name: impl Into<String>,
         parameter_names: impl IntoIterator<Item = impl Into<String>>,
-        lambda: f64,
-        kind: PenaltyKind,
+        kind: ParameterTermKind,
     ) -> LikelihoodResult<Self> {
         let name = LikelihoodName::new(name);
-        if !lambda.is_finite() || lambda < 0.0 {
-            return Err(LikelihoodError::InvalidPenaltyWeight {
-                term: name.as_str().to_owned(),
-                lambda,
-            });
+        match kind {
+            ParameterTermKind::Ridge { lambda } | ParameterTermKind::Lasso { lambda } => {
+                if !lambda.is_finite() || lambda < 0.0 {
+                    return Err(LikelihoodError::InvalidPenaltyWeight {
+                        term: name.as_str().to_owned(),
+                        lambda,
+                    });
+                }
+            }
+            ParameterTermKind::GaussianPrior {
+                mean: center,
+                sigma,
+            }
+            | ParameterTermKind::GaussianLikelihood {
+                observed: center,
+                sigma,
+            } => {
+                if !center.is_finite() || !sigma.is_finite() || sigma <= 0.0 {
+                    return Err(LikelihoodError::InvalidGaussianConstraint {
+                        term: name.as_str().to_owned(),
+                        center,
+                        sigma,
+                    });
+                }
+            }
         }
         Ok(Self {
             name,
             parameter_names: parameter_names.into_iter().map(Into::into).collect(),
             parameter_ids: Vec::new(),
             global_params: None,
-            lambda,
             kind,
         })
     }
@@ -2034,11 +2513,19 @@ impl CpuParameterPenalty {
         for id in &self.parameter_ids {
             let value = params.get(*id)?;
             sum += match self.kind {
-                PenaltyKind::Ridge => value * value,
-                PenaltyKind::Lasso => value.abs(),
+                ParameterTermKind::Ridge { .. } => value * value,
+                ParameterTermKind::Lasso { .. } => value.abs(),
+                ParameterTermKind::GaussianPrior {
+                    mean: center,
+                    sigma,
+                }
+                | ParameterTermKind::GaussianLikelihood {
+                    observed: center,
+                    sigma,
+                } => gaussian_pull(value, center, sigma).powi(2),
             };
         }
-        Ok(2.0 * self.lambda * sum)
+        Ok(self.kind.scale() * sum)
     }
 
     fn nll_with_gradient(
@@ -2058,27 +2545,59 @@ impl CpuParameterPenalty {
             });
         }
         let mut sum = 0.0;
+        let scale = self.kind.scale();
         for id in &self.parameter_ids {
             let value = params.get(*id)?;
             let (penalty, derivative) = match self.kind {
-                PenaltyKind::Ridge => (value * value, 2.0 * value),
-                PenaltyKind::Lasso => {
+                ParameterTermKind::Ridge { .. } => (value * value, 2.0 * value),
+                ParameterTermKind::Lasso { .. } => {
                     (value.abs(), if value == 0.0 { 0.0 } else { value.signum() })
+                }
+                ParameterTermKind::GaussianPrior {
+                    mean: center,
+                    sigma,
+                }
+                | ParameterTermKind::GaussianLikelihood {
+                    observed: center,
+                    sigma,
+                } => {
+                    let pull = gaussian_pull(value, center, sigma);
+                    (pull.powi(2), 2.0 * (pull / sigma))
                 }
             };
             sum += penalty;
             if let Some(free) = global_params.free_id(*id)? {
-                gradient[free.index()] += 2.0 * self.lambda * derivative;
+                gradient[free.index()] += scale * derivative;
             }
         }
-        Ok(2.0 * self.lambda * sum)
+        Ok(scale * sum)
     }
 }
 
 #[derive(Copy, Clone, Debug)]
-enum PenaltyKind {
-    Ridge,
-    Lasso,
+enum ParameterTermKind {
+    Ridge { lambda: f64 },
+    Lasso { lambda: f64 },
+    GaussianPrior { mean: f64, sigma: f64 },
+    GaussianLikelihood { observed: f64, sigma: f64 },
+}
+
+impl ParameterTermKind {
+    fn scale(self) -> f64 {
+        match self {
+            Self::Ridge { lambda } | Self::Lasso { lambda } => 2.0 * lambda,
+            Self::GaussianPrior { .. } | Self::GaussianLikelihood { .. } => 1.0,
+        }
+    }
+}
+
+fn gaussian_pull(value: f64, center: f64, sigma: f64) -> f64 {
+    let difference = value - center;
+    if difference.is_finite() {
+        difference / sigma
+    } else {
+        value / sigma - center / sigma
+    }
 }
 
 pub(crate) struct IntensityEvaluator {

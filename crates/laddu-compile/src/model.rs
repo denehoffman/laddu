@@ -618,6 +618,11 @@ impl CompiledModel {
         &self.graph
     }
 
+    /// Returns the original expression graph, including parameter definitions.
+    pub fn source_graph(&self) -> &ExprGraph {
+        &self.source_graph
+    }
+
     /// Returns bounded-search diagnostics for an optimized compilation.
     pub fn optimization_diagnostics(&self) -> Option<&OptimizationDiagnostics> {
         self.optimization_diagnostics.as_ref()

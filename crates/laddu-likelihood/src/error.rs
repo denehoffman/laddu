@@ -9,6 +9,9 @@ pub type LikelihoodResult<T> = Result<T, LikelihoodError>;
 /// Error produced while constructing or evaluating a likelihood.
 #[derive(Clone, Debug, Error)]
 pub enum LikelihoodError {
+    /// A model could not be compiled for a likelihood term.
+    #[error(transparent)]
+    Compile(#[from] laddu_compile::CompileError),
     /// Dataset access failed.
     #[error(transparent)]
     Data(#[from] LadduDataError),
@@ -82,6 +85,26 @@ pub enum LikelihoodError {
         term: String,
         /// Invalid regularization weight.
         lambda: f64,
+    },
+    /// A Gaussian term received an invalid center or standard deviation.
+    #[error(
+        "likelihood term {term} requires a finite Gaussian center and positive finite sigma, got center {center} and sigma {sigma}"
+    )]
+    InvalidGaussianConstraint {
+        /// Constraint term name.
+        term: String,
+        /// Gaussian center.
+        center: f64,
+        /// Gaussian standard deviation.
+        sigma: f64,
+    },
+    /// A Gaussian data term received incompatible or invalid inputs.
+    #[error("Gaussian data term {term}: {message}")]
+    InvalidGaussianData {
+        /// Likelihood term name.
+        term: String,
+        /// Description of the invalid model or data.
+        message: String,
     },
     /// Parameter values belong to a different layout.
     #[error("parameter values were built for a different likelihood parameter layout")]

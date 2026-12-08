@@ -36,6 +36,8 @@ def test_fit_result_exposes_stable_converged_fields_and_raw_summary() -> None:
     assert list(fit.named_parameters) == ['a']
     np.testing.assert_allclose(fit.values, [fit.named_parameters['a']])
     assert np.isfinite(fit.objective)
+    assert fit.aic == pytest.approx(fit.objective + 2)
+    assert fit.bic == pytest.approx(fit.objective + np.log(3))
     assert fit.outcome == 'converged'
     assert fit.converged
     assert 'Success' in fit.terminal_message
@@ -44,6 +46,74 @@ def test_fit_result_exposes_stable_converged_fields_and_raw_summary() -> None:
     assert fit.diagnostics['function_evaluations'] > 0
     assert isinstance(fit.raw_ganesh_summary, ld.ganesh.MinimizationSummary)
     np.testing.assert_allclose(fit.raw_ganesh_summary.x, fit.values)
+
+
+def test_information_criteria_use_data_terms_and_count_shared_free_parameters_once() -> None:
+    def dataset(values: list[float], weights: list[float]) -> ld.Dataset:
+        return ld.Dataset.from_arrays(p4s={}, scalars={'x': values}, weights=weights)
+
+    x = ld.scalar('x')
+    a = ld.parameter('a', initial=0.5, bounds=(0.1, 2.0))
+    offset = ld.parameter('offset', fixed=1.0)
+    model = ld.Model((a * x + offset).norm_sqr())
+    accepted_mc = dataset([0.1, 0.3, 0.5, 0.9], [0.5] * 4)
+    shape = ld.NLL(model, data=dataset([0.2, 0.4, 0.8], [2.0, 3.0, 4.0]), accepted_mc=accepted_mc, name='shape')
+    extended = ld.ExtendedNLL(model, data=dataset([0.25, 0.75], [4.0, 0.5]), accepted_mc=accepted_mc, name='rate')
+    data_only = ld.Likelihood([shape, extended])
+    regularized = ld.Likelihood(
+        [shape, extended, ld.RidgePenalty(['a'], lambda_=2.0), ld.LassoPenalty(['a'], lambda_=1.0)]
+    )
+
+    fit = regularized.fit()
+    data_objective = data_only.value(fit.values)
+    criteria = fit.information_criteria
+    n_observations = 5
+
+    assert fit.parameter_names == ['a']
+    assert fit.objective > data_objective
+    assert criteria is not None
+    assert criteria.data_objective == pytest.approx(data_objective)
+    assert criteria.n_free_parameters == 1
+    assert criteria.n_observations == n_observations
+    assert fit.aic == criteria.aic == pytest.approx(data_objective + 2)
+    assert fit.bic == criteria.bic == pytest.approx(data_objective + np.log(n_observations))
+
+
+def test_information_criteria_sum_independent_bin_fits_like_a_joint_fit() -> None:
+    def term(name: str, events: list[float]) -> ld.ExtendedNLL:
+        x = ld.scalar('x')
+        scale = ld.parameter(name, initial=1.0, bounds=(0.1, None))
+        data = ld.Dataset.from_arrays(p4s={}, scalars={'x': np.array(events)}, weights=np.ones(len(events)))
+        accepted = ld.Dataset.from_arrays(p4s={}, scalars={'x': [0.2, 0.4]}, weights=[1.0, 1.0])
+        return ld.ExtendedNLL(ld.Model(scale * x), data=data, accepted_mc=accepted, name=name)
+
+    left = term('left', [0.2, 0.3, 0.4])
+    right = term('right', [0.5, 0.7])
+    empty = term('empty', [])
+    left_fit = ld.Likelihood([left]).fit().information_criteria
+    right_fit = ld.Likelihood([right]).fit().information_criteria
+    empty_fit = ld.Likelihood([empty]).fit().information_criteria
+    joint = ld.Likelihood([left, right, empty]).fit().information_criteria
+
+    assert left_fit is not None
+    assert right_fit is not None
+    assert empty_fit is not None
+    assert joint is not None
+    assert empty_fit.n_observations == 0
+    assert empty_fit.bic is None
+    bin_criteria = [left_fit, right_fit, empty_fit]
+    combined = sum(bin_criteria)
+    assert isinstance(combined, ld.InformationCriteria)
+    assert combined.n_free_parameters == joint.n_free_parameters == len(bin_criteria)
+    assert combined.n_observations == joint.n_observations == left_fit.n_observations + right_fit.n_observations
+    assert combined.data_objective == pytest.approx(joint.data_objective)
+    assert joint.aic is not None
+    assert joint.bic is not None
+    assert combined.aic == pytest.approx(joint.aic)
+    assert combined.bic == pytest.approx(joint.bic)
+    assert left_fit.bic is not None
+    assert right_fit.bic is not None
+    assert (left_fit + right_fit).bic != pytest.approx(left_fit.bic + right_fit.bic)
 
 
 def test_fit_result_distinguishes_terminal_nonconvergence() -> None:
@@ -74,6 +144,8 @@ def test_fit_artifact_is_inspectable_and_binds_strictly() -> None:
     assert artifact.fingerprint_version == 1
     assert artifact.parameter_names == ['a']
     assert artifact.outcome == fit.outcome
+    assert artifact.aic == fit.aic
+    assert artifact.bic == fit.bic
     assert not hasattr(artifact, 'data')
     assert not hasattr(artifact, 'accepted_mc')
     bound = artifact.bind(target)
@@ -151,7 +223,24 @@ def test_fit_artifact_archive_round_trip_and_rejects_corruption(tmp_path: Path) 
     assert artifact.covariance is not None
     np.testing.assert_allclose(restored.covariance, artifact.covariance)
     assert restored.diagnostics == artifact.diagnostics
-    np.testing.assert_allclose(restored.bind(target).values, artifact.values)
+    assert restored.aic == artifact.aic
+    assert restored.bic == artifact.bic
+    criteria = restored.information_criteria
+    original_criteria = artifact.information_criteria
+    assert criteria is not None
+    assert original_criteria is not None
+    assert criteria.data_objective == pytest.approx(original_criteria.data_objective)
+    assert criteria.n_free_parameters == original_criteria.n_free_parameters == 1
+    assert criteria.n_observations == original_criteria.n_observations
+    bound = restored.bind(target)
+    np.testing.assert_allclose(bound.values, artifact.values)
+    assert bound.aic == restored.aic
+    assert bound.bic == restored.bic
+    bound_criteria = bound.information_criteria
+    assert bound_criteria is not None
+    assert bound_criteria.data_objective == criteria.data_objective
+    assert bound_criteria.n_free_parameters == criteria.n_free_parameters
+    assert bound_criteria.n_observations == criteria.n_observations
     with pytest.raises(ld.LadduError, match='already exists'):
         artifact.save(path)
     artifact.save(path, overwrite=True)
@@ -188,6 +277,9 @@ def test_committed_v1_fit_artifact_fixture_remains_readable() -> None:
     assert artifact.schema_version == 1
     assert artifact.parameter_names == ['a']
     assert np.isfinite(artifact.objective)
+    assert artifact.aic is None
+    assert artifact.bic is None
+    assert artifact.information_criteria is None
 
 
 def test_fit_artifact_round_trips_parameter_ensemble_identity(tmp_path: Path) -> None:
@@ -337,7 +429,9 @@ def test_sparse_bootstrap_ensemble_round_trips_original_ids(tmp_path: Path) -> N
         return ld.Dataset.from_arrays(p4s={}, scalars={'x': values}, weights=[1.0] * len(values))
 
     model = ld.Model(ld.scalar('x') + ld.parameter('a', initial=0.0, bounds=(0.0, 3.0)))
-    target = ld.Likelihood([ld.NLL(model, data=dataset([0.0, 1.0, 2.0]), accepted_mc=dataset([1.0, 2.0]), name='signal')])
+    target = ld.Likelihood(
+        [ld.NLL(model, data=dataset([0.0, 1.0, 2.0]), accepted_mc=dataset([1.0, 2.0]), name='signal')]
+    )
     config = ld.ganesh.LBFGSBConfig(error_mode='skip')
     result = target.bootstrap_fit(12, seed=17, partial=True, config=config)
     assert result.ensemble is not None

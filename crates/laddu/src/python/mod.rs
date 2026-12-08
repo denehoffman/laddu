@@ -240,7 +240,7 @@ macro_rules! laddu_python_module {
             #[pymodule_export]
             use $crate::python::io::PySchema as Schema;
             #[pymodule_export]
-            use $crate::python::fit::{PyAnalysisSnapshot as AnalysisSnapshot, PyBootstrapFitResult as BootstrapFitResult, PyBoundFitState as BoundFitState, PyFitArtifact as FitArtifact, PyFitEnsembleArtifact as FitEnsembleArtifact, PyFitResult as FitResult};
+            use $crate::python::fit::{PyAnalysisSnapshot as AnalysisSnapshot, PyBootstrapFitResult as BootstrapFitResult, PyBoundFitState as BoundFitState, PyFitArtifact as FitArtifact, PyFitEnsembleArtifact as FitEnsembleArtifact, PyFitResult as FitResult, PyInformationCriteria as InformationCriteria};
             #[pymodule_export]
             use $crate::python::expr::{
                 PyExpr as Expr, acos, atan2, block, cis, complex, concatenate, cparameter, diag,
@@ -263,7 +263,9 @@ macro_rules! laddu_python_module {
             use $crate::python::likelihood::{
                 PyIntensityIntegrals as IntensityIntegrals,
                 PyDatasetDiagnostics as DatasetDiagnostics,
-                PyExtendedNll as ExtendedNLL, PyLassoPenalty as LassoPenalty,
+                PyExtendedNll as ExtendedNLL, PyGaussianLikelihoodTerm as GaussianLikelihoodTerm,
+                PyGaussianNll as GaussianNLL, PyGaussianPrior as GaussianPrior,
+                PyLassoPenalty as LassoPenalty,
                 PyLikelihood as Likelihood, PyLikelihoodDiagnostics as LikelihoodDiagnostics,
                 PyLikelihoodProjection as LikelihoodProjection,
                 PyNll as NLL, PyRidgePenalty as RidgePenalty,
