@@ -13,7 +13,6 @@ use pyo3::{
     frozen,
     eq,
     eq_int,
-    skip_from_py_object,
     rename_all = "SCREAMING_SNAKE_CASE"
 )]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,14 +83,7 @@ impl From<PyExprNodeKind> for ExprNodeKind {
     }
 }
 
-#[pyclass(
-    name = "DisplayColor",
-    module = "laddu",
-    frozen,
-    get_all,
-    eq,
-    skip_from_py_object
-)]
+#[pyclass(name = "DisplayColor", module = "laddu", frozen, get_all, eq)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 /// An RGB color used by expression displays.
 pub struct PyDisplayColor {
@@ -123,14 +115,7 @@ impl From<PyDisplayColor> for DisplayColor {
     }
 }
 
-#[pyclass(
-    name = "NodeStyle",
-    module = "laddu",
-    frozen,
-    get_all,
-    eq,
-    skip_from_py_object
-)]
+#[pyclass(name = "NodeStyle", module = "laddu", frozen, get_all, eq)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 /// Optional text, background, and outline colors for matching nodes.
 pub struct PyNodeStyle {

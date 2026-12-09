@@ -203,8 +203,10 @@ def test_poisson_rate_fit_keeps_physical_covariance():
 def test_sampling_preserves_the_poisson_rate_posterior(sampler):
     likelihood = poisson_rate_target()
     init = getattr(ld.ganesh, sampler + 'Init')([[18.0], [22.0], [28.0], [32.0]])
-    summary = likelihood.sample(init, seed=1729, default_callbacks=False, terminators=[ld.ganesh.MaxSteps(2000)])
-    draws = summary.chain[:, 400:, 0].ravel()
+    config = getattr(ld.ganesh, sampler + 'Config')(sampling_plan=ld.ganesh.SamplingPlan(warmup=600, draws=3000))
+    draws = np.concatenate(
+        [likelihood.sample(init, config=config, seed=seed).chain[:, :, 0].ravel() for seed in (1729, 1733)]
+    )
     # Flat rate prior: rate | N ~ Gamma(N + 1, 1), with mean and variance 26.
     assert np.mean(draws) == pytest.approx(26.0, abs=0.8)
     assert np.var(draws) == pytest.approx(26.0, abs=4.0)

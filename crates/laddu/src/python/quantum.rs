@@ -138,7 +138,7 @@ fn half_repr(name: &str, doubled: i64) -> String {
     }
 }
 
-#[pyclass(name = "J", module = "laddu", frozen, skip_from_py_object)]
+#[pyclass(name = "J", module = "laddu", frozen)]
 #[derive(Clone, Copy)]
 /// A nonnegative integer or half-integer total angular momentum.
 ///
@@ -255,7 +255,7 @@ impl PyJ {
     }
 }
 
-#[pyclass(name = "S", module = "laddu", frozen, skip_from_py_object)]
+#[pyclass(name = "S", module = "laddu", frozen)]
 #[derive(Clone, Copy)]
 /// A particle spin quantum number.
 ///
@@ -356,7 +356,7 @@ impl PyS {
     }
 }
 
-#[pyclass(name = "L", module = "laddu", frozen, skip_from_py_object)]
+#[pyclass(name = "L", module = "laddu", frozen)]
 #[derive(Clone, Copy)]
 /// A nonnegative integral orbital angular momentum.
 ///
@@ -423,7 +423,7 @@ impl PyL {
     }
 }
 
-#[pyclass(name = "M", module = "laddu", frozen, skip_from_py_object)]
+#[pyclass(name = "M", module = "laddu", frozen)]
 #[derive(Clone, Copy)]
 /// An integer or half-integer angular-momentum projection.
 ///
@@ -499,7 +499,7 @@ impl PyM {
     }
 }
 
-#[pyclass(name = "Parity", module = "laddu", frozen, skip_from_py_object)]
+#[pyclass(name = "Parity", module = "laddu", frozen)]
 #[derive(Clone, Copy)]
 /// A positive or negative parity eigenvalue.
 ///
@@ -609,7 +609,7 @@ impl PyParity {
     }
 }
 
-#[pyclass(name = "Isospin", module = "laddu", frozen, skip_from_py_object)]
+#[pyclass(name = "Isospin", module = "laddu", frozen)]
 #[derive(Clone)]
 /// A total isospin with an optional third-component projection.
 ///
@@ -703,7 +703,7 @@ impl PyIsospin {
     }
 }
 
-#[pyclass(name = "Statistics", module = "laddu", frozen, skip_from_py_object)]
+#[pyclass(name = "Statistics", module = "laddu", frozen)]
 #[derive(Clone, Copy)]
 /// Bose-Einstein or Fermi-Dirac particle statistics.
 ///
@@ -715,12 +715,7 @@ pub struct PyStatistics {
     pub(crate) inner: Statistics,
 }
 
-#[pyclass(
-    name = "MandelstamChannel",
-    module = "laddu",
-    frozen,
-    skip_from_py_object
-)]
+#[pyclass(name = "MandelstamChannel", module = "laddu", frozen)]
 #[derive(Clone, Copy)]
 /// One of the Mandelstam ``s``, ``t``, or ``u`` scattering channels.
 ///
@@ -940,7 +935,7 @@ fn unknown_policy(name: &str) -> PyResult<UnknownPolicy> {
 }
 
 /// Result of applying one quantum-number selection rule.
-#[pyclass(name = "RuleCheck", module = "laddu", frozen, skip_from_py_object)]
+#[pyclass(name = "RuleCheck", module = "laddu", frozen)]
 #[derive(Clone)]
 pub struct PyRuleCheck {
     inner: RuleCheck,
@@ -1007,7 +1002,7 @@ impl PyRuleCheck {
 }
 
 /// Complete report from a quantum-number rule set.
-#[pyclass(name = "RuleReport", module = "laddu", frozen, skip_from_py_object)]
+#[pyclass(name = "RuleReport", module = "laddu", frozen)]
 #[derive(Clone)]
 pub struct PyRuleReport {
     inner: RuleReport,
@@ -1042,7 +1037,7 @@ impl PyRuleReport {
 }
 
 /// Configurable quantum-number rules for a two-body decay.
-#[pyclass(name = "RuleSet", module = "laddu", frozen, skip_from_py_object)]
+#[pyclass(name = "RuleSet", module = "laddu", frozen)]
 #[derive(Clone)]
 pub struct PyRuleSet {
     inner: RuleSet,
@@ -1179,7 +1174,7 @@ impl PyRuleSet {
 }
 
 /// A coupled ``JLS`` partial wave.
-#[pyclass(name = "PartialWave", module = "laddu", frozen, skip_from_py_object)]
+#[pyclass(name = "PartialWave", module = "laddu", frozen)]
 #[derive(Clone, Copy)]
 pub struct PyPartialWave {
     inner: PartialWave,
@@ -1240,12 +1235,7 @@ impl PyPartialWave {
 }
 
 /// A partial wave with channel-dependent inferred parity quantum numbers.
-#[pyclass(
-    name = "AllowedPartialWave",
-    module = "laddu",
-    frozen,
-    skip_from_py_object
-)]
+#[pyclass(name = "AllowedPartialWave", module = "laddu", frozen)]
 #[derive(Clone)]
 pub struct PyAllowedPartialWave {
     inner: AllowedPartialWave,
@@ -1275,7 +1265,7 @@ impl PyAllowedPartialWave {
 }
 
 /// Generator and filter for allowed two-body partial waves.
-#[pyclass(name = "SelectionRules", module = "laddu", frozen, skip_from_py_object)]
+#[pyclass(name = "SelectionRules", module = "laddu", frozen)]
 #[derive(Clone)]
 pub struct PySelectionRules {
     rules: RuleSet,

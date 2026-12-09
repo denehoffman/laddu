@@ -23,7 +23,7 @@ use super::{
     topology::PyChannel,
 };
 
-#[pyclass(name = "MassProposal", module = "laddu", frozen, skip_from_py_object)]
+#[pyclass(name = "MassProposal", module = "laddu", frozen)]
 #[derive(Clone)]
 /// A fixed or uniformly sampled particle mass.
 ///
@@ -72,7 +72,7 @@ impl PyMassProposal {
     }
 }
 
-#[pyclass(name = "ScalarSource", module = "laddu", frozen, skip_from_py_object)]
+#[pyclass(name = "ScalarSource", module = "laddu", frozen)]
 #[derive(Clone)]
 /// A fixed, uniform, or histogram-backed generated scalar source.
 pub struct PyScalarSource {
@@ -110,12 +110,7 @@ impl PyScalarSource {
     }
 }
 
-#[pyclass(
-    name = "InitialMomentum",
-    module = "laddu",
-    frozen,
-    skip_from_py_object
-)]
+#[pyclass(name = "InitialMomentum", module = "laddu", frozen)]
 #[derive(Clone)]
 /// A fixed or sampled initial-state momentum prescription.
 ///
@@ -227,7 +222,7 @@ impl PyInitialMomentum {
     }
 }
 
-#[pyclass(name = "VertexProposal", module = "laddu", frozen, skip_from_py_object)]
+#[pyclass(name = "VertexProposal", module = "laddu", frozen)]
 #[derive(Clone)]
 /// A phase-space proposal distribution for one channel vertex.
 pub struct PyVertexProposal {
@@ -359,12 +354,7 @@ impl PyVertexProposal {
     }
 }
 
-#[pyclass(
-    name = "GenerationReport",
-    module = "laddu",
-    frozen,
-    skip_from_py_object
-)]
+#[pyclass(name = "GenerationReport", module = "laddu", frozen)]
 #[derive(Clone)]
 /// Diagnostics from a weighted or unweighted generation run.
 ///
@@ -481,12 +471,7 @@ impl PyGenerationReport {
     }
 }
 
-#[pyclass(
-    name = "ProvenEnvelopeReport",
-    module = "laddu",
-    frozen,
-    skip_from_py_object
-)]
+#[pyclass(name = "ProvenEnvelopeReport", module = "laddu", frozen)]
 /// A maryada-backed enclosure of all unit-model phase-space proposal weights.
 pub struct PyProvenEnvelopeReport {
     inner: ProvenEnvelopeReport,
@@ -527,7 +512,7 @@ impl PyProvenEnvelopeReport {
     }
 }
 
-#[pyclass(name = "Generator", module = "laddu", frozen, skip_from_py_object)]
+#[pyclass(name = "Generator", module = "laddu", frozen)]
 /// A phase-space event generator compiled from a reaction channel.
 ///
 /// Parameters

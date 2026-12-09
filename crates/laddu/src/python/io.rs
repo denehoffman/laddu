@@ -160,7 +160,7 @@ fn names(schema: &Schema) -> (Vec<String>, Vec<String>) {
     )
 }
 
-#[pyclass(name = "Schema", module = "laddu.io", frozen, skip_from_py_object)]
+#[pyclass(name = "Schema", module = "laddu.io", frozen)]
 #[derive(Clone)]
 /// Ordered logical event columns. Four-vectors use (E, px, py, pz).
 pub struct PySchema {
@@ -222,7 +222,7 @@ impl PySchema {
     }
 }
 
-#[pyclass(name = "SourceInfo", module = "laddu.io", frozen, skip_from_py_object)]
+#[pyclass(name = "SourceInfo", module = "laddu.io", frozen)]
 #[derive(Clone)]
 /// Source schema and an optional exact global event count.
 pub struct PySourceInfo {
@@ -244,7 +244,7 @@ impl PySourceInfo {
     }
 }
 
-#[pyclass(name = "EventBatch", module = "laddu.io", frozen, skip_from_py_object)]
+#[pyclass(name = "EventBatch", module = "laddu.io", frozen)]
 #[derive(Clone)]
 /// Owned immutable float64 physics fields and exact integer row-data columns.
 ///
@@ -409,7 +409,7 @@ fn plan_partition(plan: ReadPlan) -> Partitioning {
     }
 }
 
-#[pyclass(name = "ReadPlan", module = "laddu.io", frozen, skip_from_py_object)]
+#[pyclass(name = "ReadPlan", module = "laddu.io", frozen)]
 #[derive(Clone)]
 /// Effective batch size and assignment. A fallback reader receives a serial plan.
 pub struct PyReadPlan {
@@ -433,7 +433,7 @@ impl From<ReadPlan> for PyReadPlan {
     }
 }
 
-#[pyclass(name = "WritePlan", module = "laddu.io", frozen, skip_from_py_object)]
+#[pyclass(name = "WritePlan", module = "laddu.io", frozen)]
 #[derive(Clone)]
 /// Writer location and input assignment. Single-file writers run on rank zero.
 pub struct PyWritePlan {
@@ -458,7 +458,7 @@ struct Spec {
     extension: String,
 }
 
-#[pyclass(name = "FormatSpec", module = "laddu.io", frozen, skip_from_py_object)]
+#[pyclass(name = "FormatSpec", module = "laddu.io", frozen)]
 #[derive(Clone)]
 /// Reusable downstream format callbacks, with no registration or subclassing.
 ///
@@ -825,12 +825,7 @@ fn row_key(batch: &EventBatch, row: usize) -> Vec<u64> {
     key
 }
 
-#[pyclass(
-    name = "FormatSource",
-    module = "laddu.io",
-    frozen,
-    skip_from_py_object
-)]
+#[pyclass(name = "FormatSource", module = "laddu.io", frozen)]
 /// Bound source accepted by Dataset(source).
 pub struct PyFormatSource {
     pub(super) dataset: Dataset,
@@ -1157,7 +1152,7 @@ pub(super) fn dataset_batches(
     PyBatchIterator::open(dataset, read_plan(&execution, chunk_size)).map_err(|e| data_error(py, e))
 }
 
-#[pyclass(name = "BatchIterator", module = "laddu.io", skip_from_py_object)]
+#[pyclass(name = "BatchIterator", module = "laddu.io")]
 /// Closeable iterator over the logical dataset, with explicit effective weights.
 pub struct PyBatchIterator {
     batches: Option<std::sync::Mutex<EventBatchIter>>,
@@ -1567,7 +1562,7 @@ pub(super) fn builtin_write(
     spec.write(py, dataset, target, None, output, chunk_size, execution)
 }
 
-#[pyclass(name = "WriteResult", module = "laddu.io", frozen, skip_from_py_object)]
+#[pyclass(name = "WriteResult", module = "laddu.io", frozen)]
 /// Successful output paths and corresponding event counts, in rank order.
 pub struct PyWriteResult {
     #[pyo3(get)]
@@ -1583,7 +1578,7 @@ impl PyWriteResult {
     }
 }
 
-#[pyclass(name = "FormatSink", module = "laddu.io", frozen, skip_from_py_object)]
+#[pyclass(name = "FormatSink", module = "laddu.io", frozen)]
 /// Bound output settings accepted by Dataset.write_to(sink).
 pub struct PyFormatSink {
     spec: Arc<Spec>,

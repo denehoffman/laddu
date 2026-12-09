@@ -109,7 +109,7 @@ pub(crate) fn parse_memory_budget(value: &Bound<'_, PyAny>) -> PyResult<MemoryBu
     ))
 }
 
-#[pyclass(name = "MemoryBudget", module = "laddu", frozen, skip_from_py_object)]
+#[pyclass(name = "MemoryBudget", module = "laddu", frozen)]
 #[derive(Clone)]
 /// A portable byte or percentage memory request.
 pub struct PyMemoryBudget {
@@ -154,7 +154,7 @@ impl PyMemoryBudget {
     }
 }
 
-#[pyclass(name = "MemoryPlan", module = "laddu", frozen, skip_from_py_object)]
+#[pyclass(name = "MemoryPlan", module = "laddu", frozen)]
 #[derive(Clone)]
 /// Host and optional accelerator budgets for an execution.
 pub struct PyMemoryPlan {
@@ -195,7 +195,7 @@ impl PyMemoryPlan {
     }
 }
 
-#[pyclass(name = "MemoryResource", module = "laddu", frozen, skip_from_py_object)]
+#[pyclass(name = "MemoryResource", module = "laddu", frozen)]
 #[derive(Clone)]
 /// Total and currently available memory for one physical resource.
 pub struct PyMemoryResource {
@@ -279,7 +279,7 @@ impl PyMemoryResource {
     }
 }
 
-#[pyclass(name = "MemoryState", module = "laddu", frozen, skip_from_py_object)]
+#[pyclass(name = "MemoryState", module = "laddu", frozen)]
 #[derive(Clone)]
 /// Live host/device discovery and `laddu` reservation state.
 pub struct PyMemoryState {
@@ -403,7 +403,7 @@ pub(crate) fn memory_decision_dict<'py>(
     Ok(item)
 }
 
-#[pyclass(name = "Execution", module = "laddu", frozen, skip_from_py_object)]
+#[pyclass(name = "Execution", module = "laddu", frozen)]
 #[derive(Clone)]
 /// Runtime and distributed-execution configuration.
 ///
@@ -703,7 +703,7 @@ pub fn capabilities(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     Ok(out)
 }
 
-#[pyclass(name = "Device", module = "laddu.gpu", frozen, skip_from_py_object)]
+#[pyclass(name = "Device", module = "laddu.gpu", frozen)]
 #[derive(Clone)]
 /// Description and limits of an available GPU adapter.
 ///

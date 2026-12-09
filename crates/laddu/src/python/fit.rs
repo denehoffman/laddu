@@ -67,12 +67,7 @@ use super::{
     likelihood::{PyLikelihood, free_values},
 };
 
-#[pyclass(
-    name = "InformationCriteria",
-    module = "laddu",
-    frozen,
-    skip_from_py_object
-)]
+#[pyclass(name = "InformationCriteria", module = "laddu", frozen)]
 #[derive(Clone, Copy)]
 /// AIC, BIC, and their inputs. Addition combines independent fits with disjoint free parameters.
 pub struct PyInformationCriteria {
@@ -137,7 +132,7 @@ impl PyInformationCriteria {
     }
 }
 
-#[pyclass(name = "FitResult", module = "laddu", frozen, skip_from_py_object)]
+#[pyclass(name = "FitResult", module = "laddu", frozen)]
 #[derive(Clone)]
 /// Stable result of deterministic minimization owned by `laddu`.
 pub struct PyFitResult {
@@ -158,12 +153,7 @@ impl PyFitResult {
     }
 }
 
-#[pyclass(
-    name = "BootstrapFitResult",
-    module = "laddu",
-    frozen,
-    skip_from_py_object
-)]
+#[pyclass(name = "BootstrapFitResult", module = "laddu", frozen)]
 /// Partial bootstrap results indexed by original draw ID and resample seed.
 pub struct PyBootstrapFitResult {
     ensemble: Option<PyEnsemble>,
@@ -313,7 +303,7 @@ impl PyFitResult {
     }
 }
 
-#[pyclass(name = "FitArtifact", module = "laddu", frozen, skip_from_py_object)]
+#[pyclass(name = "FitArtifact", module = "laddu", frozen)]
 #[derive(Clone)]
 /// Dataset-free, versioned fit artifact.
 pub struct PyFitArtifact {
@@ -519,12 +509,7 @@ impl PyFitArtifact {
     }
 }
 
-#[pyclass(
-    name = "FitEnsembleArtifact",
-    module = "laddu",
-    frozen,
-    skip_from_py_object
-)]
+#[pyclass(name = "FitEnsembleArtifact", module = "laddu", frozen)]
 #[derive(Clone)]
 /// Dataset-free ordered ensemble contents and pairing identity.
 pub struct PyFitEnsembleArtifact {
@@ -572,7 +557,7 @@ impl PyFitEnsembleArtifact {
     }
 }
 
-#[pyclass(name = "BoundFitState", module = "laddu", frozen, skip_from_py_object)]
+#[pyclass(name = "BoundFitState", module = "laddu", frozen)]
 #[derive(Clone)]
 /// Fit state validated and reordered for a reconstructed likelihood.
 pub struct PyBoundFitState {
@@ -950,9 +935,9 @@ where
     }
     for observer in observers {
         if let Ok(value) = observer.bind(py).extract::<PyRef<'_, PyProgressObserver>>() {
-            bundle = bundle.with_observer(ProgressObserver::from(*value));
+            bundle = bundle.with_run_observer(ProgressObserver::from(*value));
         } else if let Ok(value) = observer.bind(py).extract::<PyRef<'_, PyDebugObserver>>() {
-            bundle = bundle.with_observer(DebugObserver::from(*value));
+            bundle = bundle.with_run_observer(DebugObserver::from(*value));
         } else if observer.bind(py).is_callable() {
             bundle = bundle.with_python_observer(observer);
         } else {

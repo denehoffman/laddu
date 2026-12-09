@@ -67,7 +67,7 @@ pub(super) fn configure(
     }
 }
 
-#[pyclass(name = "ParquetSource", module = "laddu", frozen, skip_from_py_object)]
+#[pyclass(name = "ParquetSource", module = "laddu", frozen)]
 #[derive(Clone)]
 /// A configurable Parquet dataset source.
 ///
@@ -139,7 +139,7 @@ impl PyParquetSource {
     }
 }
 
-#[pyclass(name = "RootSource", module = "laddu", frozen, skip_from_py_object)]
+#[pyclass(name = "RootSource", module = "laddu", frozen)]
 #[derive(Clone)]
 /// A configurable ROOT TTree dataset source.
 ///
@@ -204,7 +204,7 @@ impl PyRootSource {
     }
 }
 
-#[pyclass(name = "ParquetSink", module = "laddu", frozen, skip_from_py_object)]
+#[pyclass(name = "ParquetSink", module = "laddu", frozen)]
 #[derive(Clone)]
 /// A destination for writing a dataset as Parquet.
 ///
@@ -238,7 +238,7 @@ impl PyParquetSink {
     }
 }
 
-#[pyclass(name = "RootSink", module = "laddu", frozen, skip_from_py_object)]
+#[pyclass(name = "RootSink", module = "laddu", frozen)]
 #[derive(Clone)]
 /// A destination for writing a dataset as a ROOT TTree.
 ///
@@ -696,7 +696,7 @@ fn reorder_batch(batch: &EventBatch, schema: &Schema) -> PyResult<EventBatch> {
     }
 }
 
-#[pyclass(name = "Dataset", module = "laddu", frozen, skip_from_py_object)]
+#[pyclass(name = "Dataset", module = "laddu", frozen)]
 #[derive(Clone)]
 /// A reusable collection of weighted physics events.
 ///
@@ -727,7 +727,7 @@ pub struct PyDataset {
     pub(crate) inner: Dataset,
 }
 
-#[pyclass(name = "DatasetStats", module = "laddu", frozen, skip_from_py_object)]
+#[pyclass(name = "DatasetStats", module = "laddu", frozen)]
 #[derive(Clone)]
 /// Cached weight diagnostics for one immutable :class:`Dataset` view.
 ///
@@ -1587,7 +1587,7 @@ impl PyDataset {
     }
 }
 
-#[pyclass(name = "BinnedDataset", module = "laddu", frozen, skip_from_py_object)]
+#[pyclass(name = "BinnedDataset", module = "laddu", frozen)]
 /// A dataset and the numeric interval that selected it.
 ///
 /// Attributes

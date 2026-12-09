@@ -10,7 +10,7 @@ use super::{
     quantum::{extract_projection, extract_spin},
 };
 
-#[pyclass(name = "Vec3", module = "laddu", frozen, skip_from_py_object)]
+#[pyclass(name = "Vec3", module = "laddu", frozen)]
 #[derive(Clone)]
 /// A symbolic Cartesian three-vector.
 ///
@@ -239,7 +239,7 @@ impl PyVec3 {
     }
 }
 
-#[pyclass(name = "Vec4", module = "laddu", frozen, skip_from_py_object)]
+#[pyclass(name = "Vec4", module = "laddu", frozen)]
 #[derive(Clone)]
 /// A symbolic four-vector in metric order ``(E, px, py, pz)``.
 ///
@@ -472,7 +472,7 @@ pub fn clebsch_gordan(
     ))
 }
 
-#[pyclass(name = "WignerD", module = "laddu", frozen, skip_from_py_object)]
+#[pyclass(name = "WignerD", module = "laddu", frozen)]
 /// A fixed-index Wigner small-d and D-matrix element.
 ///
 /// Parameters

@@ -30,7 +30,7 @@ fn edge_p4_to_python(p4: &EdgeP4, py: Python<'_>) -> PyResult<Py<PyAny>> {
     }
 }
 
-#[pyclass(name = "Edge", module = "laddu", frozen, skip_from_py_object)]
+#[pyclass(name = "Edge", module = "laddu", frozen)]
 #[derive(Clone)]
 /// An edge (particle line) in a reaction channel.
 ///
@@ -171,7 +171,7 @@ impl PyEdge {
     }
 }
 
-#[pyclass(name = "Vertex", module = "laddu", frozen, skip_from_py_object)]
+#[pyclass(name = "Vertex", module = "laddu", frozen)]
 #[derive(Clone)]
 /// A directed interaction or decay vertex.
 ///
@@ -266,7 +266,7 @@ fn validate_vertex_input(name: &str, incoming: &[String], outgoing: &[String]) -
     Ok(())
 }
 
-#[pyclass(name = "Channel", module = "laddu", frozen, skip_from_py_object)]
+#[pyclass(name = "Channel", module = "laddu", frozen)]
 #[derive(Clone)]
 /// A validated reaction topology used to build kinematics and generators.
 ///
@@ -293,7 +293,7 @@ pub struct PyChannel {
     pub(crate) inner: Channel,
 }
 
-#[pyclass(name = "VertexFrame", module = "laddu", frozen, skip_from_py_object)]
+#[pyclass(name = "VertexFrame", module = "laddu", frozen)]
 #[derive(Clone)]
 /// A vertex definition and its center-of-momentum kinematics.
 ///

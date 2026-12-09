@@ -3,7 +3,7 @@ use pyo3::{exceptions::PyValueError, prelude::*, types::PyAny};
 
 use super::{error::to_py_err, expr::PyExpr, float_vec};
 
-#[pyclass(name = "Predicate", module = "laddu", frozen, skip_from_py_object)]
+#[pyclass(name = "Predicate", module = "laddu", frozen)]
 #[derive(Clone, Debug)]
 /// A symbolic boolean condition used to filter or bin datasets.
 ///
@@ -80,7 +80,7 @@ impl PyPredicate {
     }
 }
 
-#[pyclass(name = "Bin", module = "laddu", frozen, skip_from_py_object)]
+#[pyclass(name = "Bin", module = "laddu", frozen)]
 #[derive(Clone)]
 /// A one-dimensional bin-edge specification.
 ///

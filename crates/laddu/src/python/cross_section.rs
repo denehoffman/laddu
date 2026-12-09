@@ -23,7 +23,6 @@ use super::{error::to_py_err, expr::PyExpr, float_matrix, float_tensor3, float_v
     frozen,
     eq,
     eq_int,
-    skip_from_py_object,
     rename_all = "SCREAMING_SNAKE_CASE"
 )]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,7 +70,7 @@ impl From<AreaUnit> for PyAreaUnit {
     }
 }
 
-#[pyclass(name = "Luminosity", module = "laddu", frozen, skip_from_py_object)]
+#[pyclass(name = "Luminosity", module = "laddu", frozen)]
 #[derive(Clone)]
 /// Positive integrated luminosity in a typed inverse area unit.
 pub struct PyLuminosity {
@@ -117,7 +116,7 @@ impl PyLuminosity {
     }
 }
 
-#[pyclass(name = "CrossSection", module = "laddu", frozen, skip_from_py_object)]
+#[pyclass(name = "CrossSection", module = "laddu", frozen)]
 #[derive(Clone)]
 /// Fitted generated-MC intensity divided by luminosity.
 pub struct PyCrossSection {
@@ -224,12 +223,7 @@ impl PyCrossSection {
     }
 }
 
-#[pyclass(
-    name = "CrossSectionProjection",
-    module = "laddu",
-    frozen,
-    skip_from_py_object
-)]
+#[pyclass(name = "CrossSectionProjection", module = "laddu", frozen)]
 #[derive(Clone)]
 /// Differential projection of fitted generated-MC intensity.
 pub struct PyCrossSectionProjection {
@@ -268,7 +262,7 @@ impl PyCrossSectionProjection {
     }
 }
 
-#[pyclass(name = "Ensemble", module = "laddu", frozen, skip_from_py_object)]
+#[pyclass(name = "Ensemble", module = "laddu", frozen)]
 #[derive(Clone)]
 /// Named parameter draws used to propagate cross-section uncertainty.
 pub struct PyEnsemble {
@@ -339,7 +333,7 @@ impl PyEnsemble {
     }
 }
 
-#[pyclass(name = "Estimate", module = "laddu", frozen, skip_from_py_object)]
+#[pyclass(name = "Estimate", module = "laddu", frozen)]
 #[derive(Clone)]
 /// A central scalar estimate with optional propagated draws.
 pub struct PyEstimate {
@@ -461,12 +455,7 @@ impl PyEstimate {
     }
 }
 
-#[pyclass(
-    name = "ScalarErrorView",
-    module = "laddu",
-    frozen,
-    skip_from_py_object
-)]
+#[pyclass(name = "ScalarErrorView", module = "laddu", frozen)]
 #[derive(Clone)]
 /// Marginal scalar error with included and omitted uncertainty sources.
 pub struct PyScalarErrorView {
@@ -505,7 +494,7 @@ impl PyScalarErrorView {
     }
 }
 
-#[pyclass(name = "RateClosure", module = "laddu", frozen, skip_from_py_object)]
+#[pyclass(name = "RateClosure", module = "laddu", frozen)]
 #[derive(Clone)]
 /// Inspectable rate-closure diagnostic for an absolute-rate yield context.
 pub struct PyRateClosure {
@@ -564,7 +553,7 @@ impl PyRateClosure {
     }
 }
 
-#[pyclass(name = "Yield", module = "laddu", frozen, skip_from_py_object)]
+#[pyclass(name = "Yield", module = "laddu", frozen)]
 #[derive(Clone)]
 /// Immutable scalar observed and fitted yields for one intensity term.
 pub struct PyYield {
@@ -653,12 +642,7 @@ impl PyYield {
     }
 }
 
-#[pyclass(
-    name = "YieldHistogramView",
-    module = "laddu",
-    frozen,
-    skip_from_py_object
-)]
+#[pyclass(name = "YieldHistogramView", module = "laddu", frozen)]
 #[derive(Clone)]
 /// Central row-major histogram view over a yield projection's axes.
 pub struct PyYieldHistogramView {
@@ -721,24 +705,14 @@ fn error_component_name(component: laddu_likelihood::ErrorComponent) -> &'static
     }
 }
 
-#[pyclass(
-    name = "YieldProjection",
-    module = "laddu",
-    frozen,
-    skip_from_py_object
-)]
+#[pyclass(name = "YieldProjection", module = "laddu", frozen)]
 #[derive(Clone)]
 /// Coherent selected, fitted, and corrected yields with paired draws on shared axes.
 pub struct PyYieldProjection {
     inner: YieldProjection,
 }
 
-#[pyclass(
-    name = "ComponentYieldProjection",
-    module = "laddu",
-    frozen,
-    skip_from_py_object
-)]
+#[pyclass(name = "ComponentYieldProjection", module = "laddu", frozen)]
 #[derive(Clone)]
 /// Coherent model-only fitted yields for one named tag selection.
 pub struct PyComponentYieldProjection {
@@ -950,7 +924,7 @@ fn estimate_binary(
     Err(PyTypeError::new_err("expected Estimate or float"))
 }
 
-#[pyclass(name = "Axis", module = "laddu", frozen, skip_from_py_object)]
+#[pyclass(name = "Axis", module = "laddu", frozen)]
 #[derive(Clone)]
 /// An expression and explicit edges defining a differential axis.
 pub struct PyAxis {
@@ -977,7 +951,7 @@ impl PyAxis {
     }
 }
 
-#[pyclass(name = "BinnedEstimate", module = "laddu", frozen, skip_from_py_object)]
+#[pyclass(name = "BinnedEstimate", module = "laddu", frozen)]
 #[derive(Clone)]
 /// Central bin values with optional propagated ensemble draws.
 pub struct PyBinnedEstimate {
