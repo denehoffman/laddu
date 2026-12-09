@@ -545,13 +545,13 @@ impl ExprNode {
             Self::EventScalar(_) | Self::EventP4Component { .. } => ValueKind::Real,
             Self::Unary { op, input } => match op {
                 UnaryOp::Real | UnaryOp::Imag | UnaryOp::NormSqr => ValueKind::Real,
+                // Both operations can leave the real axis for real inputs.
+                UnaryOp::Sqrt | UnaryOp::Log => ValueKind::Complex,
                 UnaryOp::Neg
                 | UnaryOp::Conj
-                | UnaryOp::Sqrt
                 | UnaryOp::Exp
                 | UnaryOp::Sin
                 | UnaryOp::Cos
-                | UnaryOp::Log
                 | UnaryOp::PowI(_) => children[input.index()].value_kind,
             },
             Self::Binary { op, lhs, rhs } => {

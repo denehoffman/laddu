@@ -25,6 +25,7 @@ impl InferenceContext<'_> {
         }
         Ok(match op {
             UnaryOp::Real | UnaryOp::Imag | UnaryOp::NormSqr => KernelValueKind::Real,
+            UnaryOp::Sqrt | UnaryOp::Log => KernelValueKind::Complex,
             _ => input_kind,
         })
     }

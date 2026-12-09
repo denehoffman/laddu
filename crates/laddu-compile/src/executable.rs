@@ -817,8 +817,6 @@ trait LoweringBoundary {
 
     fn event(&mut self, id: ExprId) -> LoweringOutcome<KernelInstruction>;
 
-    fn bind_operands(&self, _instruction: &mut KernelInstruction, _values: &mut Vec<KernelValue>) {}
-
     fn component(
         &mut self,
         _id: ExprId,
@@ -963,41 +961,41 @@ impl LoweringBoundary for SourceBoundary<'_> {
             .expect("lowerer passes a direct event node");
         LoweringOutcome::Lowered(KernelInstruction::Cached(self.input_slot(input)))
     }
+}
 
-    fn bind_operands(&self, instruction: &mut KernelInstruction, values: &mut Vec<KernelValue>) {
-        match instruction {
-            // The source operations read the real parts of scalar operands.
-            KernelInstruction::Complex { re, im }
-            | KernelInstruction::Binary {
-                op: BinaryOp::Atan2,
-                lhs: re,
-                rhs: im,
-            } => {
-                for operand in [re, im] {
-                    let value = &values[operand.index()];
-                    if value.kind == KernelValueKind::Complex {
-                        let projection = KernelValue {
-                            kind: KernelValueKind::Real,
-                            class: value.class,
-                            instruction: KernelInstruction::Unary {
-                                op: UnaryOp::Real,
-                                input: *operand,
-                            },
-                        };
-                        *operand = KernelValueId::from_index(values.len());
-                        values.push(projection);
-                    }
+fn bind_scalar_operands(instruction: &mut KernelInstruction, values: &mut Vec<KernelValue>) {
+    match instruction {
+        // The source operations read the real parts of scalar operands.
+        KernelInstruction::Complex { re, im }
+        | KernelInstruction::Binary {
+            op: BinaryOp::Atan2,
+            lhs: re,
+            rhs: im,
+        } => {
+            for operand in [re, im] {
+                let value = &values[operand.index()];
+                if value.kind == KernelValueKind::Complex {
+                    let projection = KernelValue {
+                        kind: KernelValueKind::Real,
+                        class: value.class,
+                        instruction: KernelInstruction::Unary {
+                            op: UnaryOp::Real,
+                            input: *operand,
+                        },
+                    };
+                    *operand = KernelValueId::from_index(values.len());
+                    values.push(projection);
                 }
             }
-            // Serialized source graphs can represent variadic identities.
-            KernelInstruction::Add(terms) if terms.is_empty() => {
-                *instruction = KernelInstruction::RealConstant(0.0);
-            }
-            KernelInstruction::Mul(factors) if factors.is_empty() => {
-                *instruction = KernelInstruction::RealConstant(1.0);
-            }
-            _ => {}
         }
+        // Serialized source graphs can represent variadic identities.
+        KernelInstruction::Add(terms) if terms.is_empty() => {
+            *instruction = KernelInstruction::RealConstant(0.0);
+        }
+        KernelInstruction::Mul(factors) if factors.is_empty() => {
+            *instruction = KernelInstruction::RealConstant(1.0);
+        }
+        _ => {}
     }
 }
 
@@ -1138,7 +1136,7 @@ impl<'a> KernelLowerer<'a> {
                     return Ok(LoweringOutcome::Unsupported(reason));
                 }
             };
-            boundary.bind_operands(&mut instruction, &mut values);
+            bind_scalar_operands(&mut instruction, &mut values);
             let facts = self.facts.get(*id).ok_or_else(|| {
                 crate::CompileError::InvalidExecutablePlan(format!(
                     "facts for {} {index} are missing",
