@@ -22,12 +22,7 @@ use super::{
     runtime::PyExecution,
 };
 
-#[pyclass(
-    name = "DatasetDiagnostics",
-    module = "laddu",
-    frozen,
-    skip_from_py_object
-)]
+#[pyclass(name = "DatasetDiagnostics", module = "laddu", frozen)]
 #[derive(Clone)]
 /// Preparation statistics for one dataset used by a likelihood term.
 pub struct PyDatasetDiagnostics {
@@ -169,12 +164,7 @@ impl PyDatasetDiagnostics {
     }
 }
 
-#[pyclass(
-    name = "LikelihoodDiagnostics",
-    module = "laddu",
-    frozen,
-    skip_from_py_object
-)]
+#[pyclass(name = "LikelihoodDiagnostics", module = "laddu", frozen)]
 #[derive(Clone)]
 /// Snapshot of likelihood preparation, memory planning, and evaluation counts.
 pub struct PyLikelihoodDiagnostics {
@@ -215,7 +205,7 @@ impl PyLikelihoodDiagnostics {
     }
 }
 
-#[pyclass(name = "NLL", module = "laddu", frozen, skip_from_py_object)]
+#[pyclass(name = "NLL", module = "laddu", frozen)]
 #[derive(Clone)]
 /// An unbinned likelihood term using ``-2 ln L``.
 ///
@@ -233,7 +223,7 @@ pub struct PyNll {
     inner: NllTerm,
 }
 
-#[pyclass(name = "ExtendedNLL", module = "laddu", frozen, skip_from_py_object)]
+#[pyclass(name = "ExtendedNLL", module = "laddu", frozen)]
 #[derive(Clone)]
 /// An extended unbinned likelihood term using ``-2 ln L``.
 ///
@@ -276,7 +266,7 @@ impl PyExtendedNll {
     }
 }
 
-#[pyclass(name = "RidgePenalty", module = "laddu", frozen, skip_from_py_object)]
+#[pyclass(name = "RidgePenalty", module = "laddu", frozen)]
 #[derive(Clone)]
 /// Quadratic regularization ``2 * lambda_ * sum(parameter**2)`` in objective units.
 ///
@@ -309,7 +299,7 @@ impl PyRidgePenalty {
     }
 }
 
-#[pyclass(name = "LassoPenalty", module = "laddu", frozen, skip_from_py_object)]
+#[pyclass(name = "LassoPenalty", module = "laddu", frozen)]
 #[derive(Clone)]
 /// Absolute-value regularization ``2 * lambda_ * sum(abs(parameter))`` in objective units.
 ///
@@ -342,7 +332,7 @@ impl PyLassoPenalty {
     }
 }
 
-#[pyclass(name = "GaussianPrior", module = "laddu", frozen, skip_from_py_object)]
+#[pyclass(name = "GaussianPrior", module = "laddu", frozen)]
 #[derive(Clone)]
 /// A Gaussian prior contributing a squared pull in ``-2 ln L`` units.
 /// The prior is excluded from the data objective used for AIC and BIC.
@@ -372,12 +362,7 @@ impl PyGaussianPrior {
     }
 }
 
-#[pyclass(
-    name = "GaussianLikelihoodTerm",
-    module = "laddu",
-    frozen,
-    skip_from_py_object
-)]
+#[pyclass(name = "GaussianLikelihoodTerm", module = "laddu", frozen)]
 #[derive(Clone)]
 /// An independent Gaussian auxiliary measurement included in the data likelihood.
 /// Its squared pull contributes to the data objective for AIC and BIC and counts as one observation.
@@ -408,7 +393,7 @@ impl PyGaussianLikelihoodTerm {
     }
 }
 
-#[pyclass(name = "GaussianNLL", module = "laddu", frozen, skip_from_py_object)]
+#[pyclass(name = "GaussianNLL", module = "laddu", frozen)]
 #[derive(Clone)]
 /// A Gaussian likelihood for independent measurements with one prediction per bin.
 ///
@@ -473,7 +458,7 @@ impl PyNll {
     }
 }
 
-#[pyclass(name = "Likelihood", module = "laddu", frozen, skip_from_py_object)]
+#[pyclass(name = "Likelihood", module = "laddu", frozen)]
 #[derive(Clone)]
 /// A prepared sum of likelihood and regularization terms.
 ///
@@ -495,12 +480,7 @@ pub struct PyLikelihood {
     pub(crate) inner: Arc<Likelihood>,
 }
 
-#[pyclass(
-    name = "LikelihoodProjection",
-    module = "laddu",
-    frozen,
-    skip_from_py_object
-)]
+#[pyclass(name = "LikelihoodProjection", module = "laddu", frozen)]
 /// Event weights for a tagged projection of one likelihood term.
 ///
 /// Projection objects are created by :meth:`Likelihood.projection`.
@@ -577,12 +557,7 @@ impl PyLikelihoodProjection {
     }
 }
 
-#[pyclass(
-    name = "IntensityIntegrals",
-    module = "laddu",
-    frozen,
-    skip_from_py_object
-)]
+#[pyclass(name = "IntensityIntegrals", module = "laddu", frozen)]
 /// Raw accepted and generated Monte Carlo intensity integrals.
 ///
 /// Objects are created by :meth:`Likelihood.intensity_integrals`. Passing

@@ -11,7 +11,7 @@ use super::{
     quantum::{PyL, extract_projection},
 };
 
-#[pyclass(name = "Sheet", module = "laddu", frozen, skip_from_py_object)]
+#[pyclass(name = "Sheet", module = "laddu", frozen)]
 #[derive(Clone, Copy)]
 /// Riemann sheet used by analytically continued two-body functions.
 ///
@@ -51,7 +51,7 @@ impl PySheet {
     }
 }
 
-#[pyclass(name = "BarrierKind", module = "laddu", frozen, skip_from_py_object)]
+#[pyclass(name = "BarrierKind", module = "laddu", frozen)]
 #[derive(Clone, Copy)]
 /// Normalization convention for Blatt-Weisskopf barrier factors.
 ///

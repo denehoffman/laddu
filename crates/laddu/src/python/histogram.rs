@@ -10,7 +10,7 @@ use pyo3::{exceptions::PyValueError, prelude::*, types::PyAny};
 
 use super::{error::to_py_err, float_vec};
 
-#[pyclass(name = "Histogram", module = "laddu", skip_from_py_object)]
+#[pyclass(name = "Histogram", module = "laddu")]
 #[derive(Clone)]
 /// A weighted one-dimensional histogram with explicit flow bins.
 ///
@@ -381,12 +381,7 @@ impl PyHistogram {
 
 impl_json_methods!(PyHistogram);
 
-#[pyclass(
-    name = "JointHistogramDiagnostics",
-    module = "laddu",
-    frozen,
-    skip_from_py_object
-)]
+#[pyclass(name = "JointHistogramDiagnostics", module = "laddu", frozen)]
 #[derive(Clone)]
 /// Aggregate diagnostics for events excluded from a joint histogram.
 pub struct PyJointHistogramDiagnostics {
@@ -413,7 +408,7 @@ impl PyJointHistogramDiagnostics {
     }
 }
 
-#[pyclass(name = "JointHistogram", module = "laddu", skip_from_py_object)]
+#[pyclass(name = "JointHistogram", module = "laddu")]
 #[derive(Clone)]
 /// An N-dimensional empirical histogram with row-major flattened values.
 pub struct PyJointHistogram {

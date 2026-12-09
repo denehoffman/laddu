@@ -14,7 +14,7 @@ fn required<T: Clone>(value: &Option<T>, property: &str) -> PyResult<T> {
         .ok_or_else(|| PyValueError::new_err(format!("particle does not define `{property}`")))
 }
 
-#[pyclass(name = "Particle", module = "laddu", frozen, skip_from_py_object)]
+#[pyclass(name = "Particle", module = "laddu", frozen)]
 #[derive(Clone)]
 /// Physical and quantum-number metadata for a particle species.
 ///

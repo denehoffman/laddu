@@ -293,29 +293,34 @@ impl MinimizationResult {
             .clone()
             .filter(|names| names.len() == values.len())
             .unwrap_or_else(|| fallback_parameter_names.to_vec());
-        let standard_errors = (summary.std.len() == values.len())
-            .then(|| {
-                summary
-                    .std
+        let standard_errors = summary
+            .standard_errors()
+            .filter(|errors| errors.len() == values.len())
+            .map(|errors| {
+                errors
                     .to_vec()
                     .into_iter()
                     .map(|value| std::f64::consts::SQRT_2 * value)
                     .collect::<Vec<_>>()
             })
             .filter(|errors| errors.iter().all(|value| value.is_finite()));
-        let covariance = (standard_errors.is_some()
-            && summary.covariance.rows() == values.len()
-            && summary.covariance.cols() == values.len())
-        .then(|| {
-            (0..values.len())
-                .map(|row| {
-                    (0..values.len())
-                        .map(|column| 2.0 * summary.covariance.get(row, column))
-                        .collect::<Vec<_>>()
-                })
-                .collect::<Vec<_>>()
-        })
-        .filter(|matrix| matrix.iter().flatten().all(|value| value.is_finite()));
+        let covariance = summary
+            .covariance()
+            .filter(|matrix| {
+                standard_errors.is_some()
+                    && matrix.rows() == values.len()
+                    && matrix.cols() == values.len()
+            })
+            .map(|matrix| {
+                (0..values.len())
+                    .map(|row| {
+                        (0..values.len())
+                            .map(|column| 2.0 * matrix.get(row, column))
+                            .collect()
+                    })
+                    .collect::<Vec<Vec<_>>>()
+            })
+            .filter(|matrix| matrix.iter().flatten().all(|value| value.is_finite()));
         let outcome = if summary.message.success() {
             FitOutcome::Converged
         } else {
@@ -2610,10 +2615,13 @@ mod tests {
                 message: StatusMessage::default().set_success_with_message("done"),
                 x0: Vector::from_vec(vec![2.0]),
                 x: Vector::from_vec(vec![1.0]),
-                std: Vector::from_vec(vec![0.5]),
                 fx: 3.0,
                 evals: EvalCounts::default(),
-                covariance: Matrix::from_vec(1, 1, vec![0.25]),
+                uncertainty: ganesh::core::Uncertainty::Estimated {
+                    covariance: Matrix::from_vec(1, 1, vec![0.25]),
+                    standard_errors: Vector::from_vec(vec![0.5]),
+                    eigenvalue_tolerance: 4.0 * f64::EPSILON,
+                },
             },
             &[],
         );
@@ -2626,7 +2634,14 @@ mod tests {
             converged.standard_errors(),
             Some(&[0.5 * std::f64::consts::SQRT_2][..])
         );
-        assert_eq!(converged.raw_ganesh_summary().covariance.get(0, 0), 0.25);
+        assert_eq!(
+            converged
+                .raw_ganesh_summary()
+                .covariance()
+                .unwrap()
+                .get(0, 0),
+            0.25
+        );
         assert_eq!(converged.raw_ganesh_summary().fx, 3.0);
 
         let stopped = MinimizationResult::from_ganesh(
@@ -2636,10 +2651,9 @@ mod tests {
                 message: StatusMessage::default().set_custom("step limit"),
                 x0: Vector::from_vec(vec![2.0]),
                 x: Vector::from_vec(vec![1.5]),
-                std: Vector::from_vec(vec![f64::NAN]),
                 fx: 4.0,
                 evals: EvalCounts::default(),
-                covariance: Matrix::identity(1),
+                uncertainty: ganesh::core::Uncertainty::NotRequested,
             },
             &["fallback".to_owned()],
         );

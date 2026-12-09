@@ -27,7 +27,7 @@ use super::{
     },
 };
 
-#[pyclass(name = "Expr", module = "laddu", frozen, skip_from_py_object)]
+#[pyclass(name = "Expr", module = "laddu", frozen)]
 #[derive(Clone)]
 /// A symbolic expression evaluated once per event.
 ///

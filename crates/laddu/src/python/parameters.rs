@@ -34,12 +34,7 @@ fn initial_value(initial: &InitialSpec) -> Option<InitialValue> {
     }
 }
 
-#[pyclass(
-    name = "ParameterUpdate",
-    module = "laddu",
-    frozen,
-    skip_from_py_object
-)]
+#[pyclass(name = "ParameterUpdate", module = "laddu", frozen)]
 #[derive(Clone)]
 /// Immutable edits to a named parameter's definition.
 ///
@@ -172,13 +167,7 @@ impl PyParameterUpdate {
     }
 }
 
-#[pyclass(
-    name = "ParameterSpec",
-    module = "laddu",
-    frozen,
-    get_all,
-    skip_from_py_object
-)]
+#[pyclass(name = "ParameterSpec", module = "laddu", frozen, get_all)]
 #[derive(Clone)]
 /// An immutable snapshot of a named parameter's complete definition.
 ///

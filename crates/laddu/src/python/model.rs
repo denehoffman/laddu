@@ -59,7 +59,7 @@ pub fn model_free_values(model: &CompiledModel, values: &Bound<'_, PyAny>) -> Py
     ))
 }
 
-#[pyclass(name = "Model", module = "laddu", frozen, skip_from_py_object)]
+#[pyclass(name = "Model", module = "laddu", frozen)]
 #[derive(Clone)]
 /// A compiled symbolic model ready for repeated dataset evaluation.
 ///
