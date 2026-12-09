@@ -55,28 +55,22 @@ fn coupled_channel_amplitude<const CHANNELS: usize, const POLES: usize>(
         }),
     )
     .unwrap();
-    let mut k = k_matrix_with_background(s, &poles, &couplings, &barriers, background).unwrap();
-    if let Some((s_0, normalization)) = data.adler_zero {
-        let adler_factor = (s - s_0) / normalization;
-        k = matrix_from_flat(
-            CHANNELS,
-            CHANNELS,
-            (0..CHANNELS).flat_map(|row| {
-                let adler_factor = adler_factor.clone();
-                let k = k.clone();
-                (0..CHANNELS).map(move |col| &adler_factor * k.matrix_element(row, col))
-            }),
-        )
-        .unwrap();
-    }
-    let p = p_vector(s, &poles, vector(production), &couplings, &barriers).unwrap();
+    // A common scalar multiplying K can be absorbed into C in I + K C.
+    let adler_factor = data
+        .adler_zero
+        .map(|(s_0, normalization)| (s - s_0) / normalization);
     let phase_space = matrix_from_flat(
         CHANNELS,
         CHANNELS,
         (0..CHANNELS).flat_map(|row| {
+            let adler_factor = adler_factor.as_ref();
             (0..CHANNELS).map(move |col| {
                 if row == col {
-                    chew_mandelstam(s, data.channel_mass_1[row], data.channel_mass_2[row])
+                    let c = chew_mandelstam(s, data.channel_mass_1[row], data.channel_mass_2[row]);
+                    match adler_factor {
+                        Some(factor) => factor * c,
+                        None => c,
+                    }
                 } else {
                     Expr::from(0.0)
                 }
@@ -84,6 +78,8 @@ fn coupled_channel_amplitude<const CHANNELS: usize, const POLES: usize>(
         }),
     )
     .unwrap();
+    let k = k_matrix_with_background(s, &poles, &couplings, &barriers, background).unwrap();
+    let p = p_vector(s, &poles, vector(production), &couplings, &barriers).unwrap();
     f_vector(s, poles, k, p, phase_space)
         .unwrap()
         .component(data.output_channel)

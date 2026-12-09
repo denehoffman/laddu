@@ -95,10 +95,66 @@ class IntervalModelTests(unittest.TestCase):
     def test_k_matrix_intensity_encloses_closed_form(self) -> None:
         s = ld.scalar('s')
         masses = ld.vector([2.0])
-        k = ld.amplitudes.k_matrix(s, pole_masses=masses, couplings=ld.matrix([[1.0]]), barriers=ld.matrix([[1.0]]))
-        amplitude = ld.amplitudes.f_vector(
-            s, pole_masses=masses, k=k, p=ld.vector([1.0]), phase_space=ld.matrix([[-1j]])
-        )[0]
+        couplings = barriers = ld.matrix([[1.0]])
+        k = ld.k_matrix(s, pole_masses=masses, couplings=couplings, barriers=barriers)
+        p = ld.p_vector(s, pole_masses=masses, production=ld.vector([1.0]), couplings=couplings, barriers=barriers)
+        amplitude = ld.f_vector(s, pole_masses=masses, k=k, p=p, phase_space=ld.matrix([[-1j]]))[0]
         model = ld.Model(amplitude.norm_sqr())
         lo, hi = model.evaluate_bounded(event_bounds={'scalars': {'s': (1.0, 2.0)}}, real=True)
         assert 0.0 < lo <= 1.0 / 10.0 <= 1.0 / 5.0 <= hi < 1.0
+
+    def test_pole_space_models_with_backgrounds_enclose_the_bare_pole(self) -> None:
+        pole_mass = 1.25
+        pole_squared = pole_mass**2
+        mass_squared = np.linspace(pole_squared - 0.001, pole_squared + 0.001, 17)
+        dataset = ld.Dataset.from_arrays(p4s={}, scalars={'s': mass_squared})
+        g = np.array([0.3, 0.18])
+        c = np.diag([-0.4j, -0.6j])
+        beta = 1.0 + 0.15j
+        k_background = np.array([[0.11, 0.03], [0.03, 0.08]])
+        p_background = np.array([0.02 + 0.035j, -0.01 + 0.011j])
+        s = ld.scalar('s')
+        masses = ld.vector([pole_mass])
+        couplings = ld.matrix(g[:, None].tolist())
+        barriers = ld.matrix([[1.0], [1.0]])
+        phase_space = ld.matrix(c.tolist())
+        for use_k in (False, True):
+            for use_p in (False, True):
+                with self.subTest(k_background=use_k, p_background=use_p):
+                    k = ld.k_matrix(
+                        s,
+                        pole_masses=masses,
+                        couplings=couplings,
+                        barriers=barriers,
+                        background=ld.matrix(k_background.tolist()) if use_k else None,
+                    )
+                    p = ld.p_vector(
+                        s,
+                        pole_masses=masses,
+                        production=ld.vector([beta]),
+                        couplings=couplings,
+                        barriers=barriers,
+                        background=ld.vector(p_background.tolist()) if use_p else None,
+                    )
+                    amplitude = ld.f_vector(s, pole_masses=masses, k=k, p=p, phase_space=phase_space)[0]
+                    model = ld.Model(amplitude.norm_sqr())
+                    channel_system = np.eye(2) + (k_background @ c if use_k else 0.0)
+                    dressed_g = np.linalg.solve(channel_system, g)
+                    dressed_p = np.linalg.solve(channel_system, p_background) if use_p else np.zeros(2)
+                    u = (beta - g @ c @ dressed_p) / (pole_squared - mass_squared + g @ c @ dressed_g)
+                    expected = abs(dressed_p[0] + dressed_g[0] * u) ** 2
+                    np.testing.assert_allclose(model.evaluate(dataset, real=True), expected)
+                    lo, hi = model.evaluate_bounded(
+                        event_bounds={'scalars': {'s': (mass_squared[0], mass_squared[-1])}}, real=True
+                    )
+                    assert 0.0 < lo <= expected.min() <= expected.max() <= hi < math.inf
+
+    def test_pole_space_reports_an_undressed_pole(self) -> None:
+        s = ld.scalar('s')
+        masses = ld.vector([1.25])
+        couplings = barriers = ld.matrix([[1.0]])
+        k = ld.k_matrix(s, pole_masses=masses, couplings=couplings, barriers=barriers)
+        p = ld.p_vector(s, pole_masses=masses, production=ld.vector([1.0]), couplings=couplings, barriers=barriers)
+        amplitude = ld.f_vector(s, pole_masses=masses, k=k, p=p, phase_space=ld.matrix([[0.0]]))[0]
+        with self.assertRaisesRegex(ld.IntervalDomainError, 'Solve'):
+            ld.Model(amplitude.norm_sqr()).evaluate_bounded(event_bounds={'scalars': {'s': 1.25**2}}, real=True)

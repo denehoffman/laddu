@@ -1,5 +1,10 @@
+use std::collections::HashSet;
+
 use crate::{KMatrixError, KMatrixResult};
-use laddu_expr::{Expr, ExprShape, matmul, matrix_from_flat, solve, vector};
+use laddu_expr::{
+    Expr, ExprId, ExprNode, ExprShape, block, concatenate, diag, eye, matmul, matrix_from_flat,
+    matvec, solve, vector, zeros,
+};
 use laddu_physics::{
     LadduPhysicsError,
     math::{BarrierKind, Sheet, blatt_weisskopf_custom, q},
@@ -96,11 +101,12 @@ pub fn k_matrix(
     couplings: impl Into<Expr>,
     barriers: impl Into<Expr>,
 ) -> KMatrixResult<Expr> {
-    k_matrix_impl(
+    pole_expression(
         s.into(),
         pole_masses.into(),
         couplings.into(),
         barriers.into(),
+        None,
         None,
     )
 }
@@ -118,54 +124,14 @@ pub fn k_matrix_with_background(
     barriers: impl Into<Expr>,
     background: impl Into<Expr>,
 ) -> KMatrixResult<Expr> {
-    k_matrix_impl(
+    pole_expression(
         s.into(),
         pole_masses.into(),
         couplings.into(),
         barriers.into(),
         Some(background.into()),
+        None,
     )
-}
-
-fn k_matrix_impl(
-    s: Expr,
-    pole_masses: Expr,
-    couplings: Expr,
-    barriers: Expr,
-    background: Option<Expr>,
-) -> KMatrixResult<Expr> {
-    let (channels, poles) = validate_pole_inputs(&s, &pole_masses, &couplings, &barriers)?;
-    if let Some(background) = &background {
-        let expected = ExprShape::Matrix {
-            rows: channels,
-            cols: channels,
-        };
-        if background.shape()? != expected {
-            return Err(KMatrixError::InvalidShape(format!(
-                "K background must be {expected}, got {}",
-                background.shape()?
-            )));
-        }
-    }
-    let (pole_product, reduced_products) = pole_products(&s, &pole_masses, poles);
-    let mut elements = Vec::with_capacity(channels * channels);
-    for i in 0..channels {
-        for j in 0..channels {
-            let mut element = Expr::from(0.0);
-            for (pole, reduced_product) in reduced_products.iter().enumerate() {
-                element += barriers.matrix_element(i, pole)
-                    * barriers.matrix_element(j, pole)
-                    * couplings.matrix_element(i, pole)
-                    * couplings.matrix_element(j, pole)
-                    * reduced_product;
-            }
-            if let Some(background) = &background {
-                element += background.matrix_element(i, j) * &pole_product;
-            }
-            elements.push(element);
-        }
-    }
-    Ok(matrix_from_flat(channels, channels, elements)?)
 }
 
 /// Constructs a coupled-channel production vector from pole terms.
@@ -181,13 +147,13 @@ pub fn p_vector(
     couplings: impl Into<Expr>,
     barriers: impl Into<Expr>,
 ) -> KMatrixResult<Expr> {
-    p_vector_impl(
+    pole_expression(
         s.into(),
         pole_masses.into(),
-        production.into(),
         couplings.into(),
         barriers.into(),
         None,
+        Some(production.into()),
     )
 }
 
@@ -205,65 +171,107 @@ pub fn p_vector_with_background(
     barriers: impl Into<Expr>,
     background: impl Into<Expr>,
 ) -> KMatrixResult<Expr> {
-    p_vector_impl(
+    pole_expression(
         s.into(),
         pole_masses.into(),
-        production.into(),
         couplings.into(),
         barriers.into(),
         Some(background.into()),
+        Some(production.into()),
     )
 }
 
-fn p_vector_impl(
+struct PoleFactors {
     s: Expr,
     pole_masses: Expr,
-    production: Expr,
+    g: Expr,
+    background: Option<Expr>,
+    production: Option<Expr>,
+}
+
+// Keep K and P evaluable as ordinary expressions. The finite pole factors
+// are separate from the reciprocals used by those standalone expressions.
+fn pole_expression(
+    s: Expr,
+    pole_masses: Expr,
     couplings: Expr,
     barriers: Expr,
     background: Option<Expr>,
+    production: Option<Expr>,
 ) -> KMatrixResult<Expr> {
     let (channels, poles) = validate_pole_inputs(&s, &pole_masses, &couplings, &barriers)?;
-    let expected_production = ExprShape::Vector { len: poles };
-    if production.shape()? != expected_production {
-        return Err(KMatrixError::InvalidShape(format!(
-            "production must be {expected_production}, got {}",
-            production.shape()?
-        )));
+    if let Some(production) = &production {
+        validate_shape(production, ExprShape::Vector { len: poles }, "production")?;
     }
     if let Some(background) = &background {
-        let expected = ExprShape::Vector { len: channels };
-        if background.shape()? != expected {
-            return Err(KMatrixError::InvalidShape(format!(
-                "P background must be {expected}, got {}",
-                background.shape()?
-            )));
+        if production.is_some() {
+            validate_shape(
+                background,
+                ExprShape::Vector { len: channels },
+                "P background",
+            )?;
+        } else {
+            validate_shape(background, channel_matrix(channels), "K background")?;
         }
     }
-    let (pole_product, reduced_products) = pole_products(&s, &pole_masses, poles);
-    let mut elements = Vec::with_capacity(channels);
-    for channel in 0..channels {
-        let mut element = Expr::from(0.0);
-        for (pole, reduced_product) in reduced_products.iter().enumerate() {
-            element += production.component(pole)
-                * barriers.matrix_element(channel, pole)
-                * couplings.matrix_element(channel, pole)
-                * reduced_product;
+
+    let g = matrix_from_flat(
+        channels,
+        poles,
+        (0..channels).flat_map(|channel| {
+            let (couplings, barriers) = (&couplings, &barriers);
+            (0..poles).map(move |pole| {
+                couplings.matrix_element(channel, pole) * barriers.matrix_element(channel, pole)
+            })
+        }),
+    )?;
+    let inverse_d =
+        diag(&vector((0..poles).map(|pole| {
+            1.0 / (pole_masses.component(pole).powi(2) - &s)
+        })))?;
+    let expression = if let Some(production) = &production {
+        let resonant = matvec(&g, matvec(inverse_d, production));
+        match &background {
+            Some(background) => vector(
+                (0..channels)
+                    .map(|channel| resonant.component(channel) + background.component(channel)),
+            ),
+            None => resonant,
         }
-        if let Some(background) = &background {
-            element += background.component(channel) * &pole_product;
+    } else {
+        let resonant = matmul(&g, matmul(inverse_d, g.transpose()?));
+        match &background {
+            Some(background) => add_square_matrices(&resonant, background, channels)?,
+            None => resonant,
         }
-        elements.push(element);
-    }
-    Ok(vector(elements))
+    };
+    Ok(expression.with_constructor_data(PoleFactors {
+        s,
+        pole_masses,
+        g,
+        background,
+        production,
+    }))
 }
 
-/// Solves the coupled-channel final-state-interaction equation for an F vector.
+/// Constructs the final-state channel amplitudes in the `I + K C` convention.
+///
+/// With detunings `D[α, α] = pole_masses[α]² - s`, barrier-weighted couplings
+/// `G`, and channel phase space `C`, the system with no K background is
+/// `(D + Gᵀ C G) u = production - Gᵀ C P_bg`, with `F = P_bg + G u`.
+/// A K background uses a block solve for `F` and `u` together. Missing
+/// backgrounds are zero. At a bare pole the solve gives the continuous
+/// amplitude whenever its system is invertible.
+///
+/// Build `k` and `p` with the K-matrix and production-vector constructors,
+/// using the same `s`, pole masses, couplings, and barriers. Pass backgrounds
+/// to those constructors. The individual K and P expressions contain bare
+/// poles when evaluated on their own. This solve uses their finite factors.
 ///
 /// # Errors
 ///
-/// Returns [`KMatrixError`] when the supplied scalar, vectors, and matrices
-/// have incompatible channel or pole dimensions.
+/// Returns [`KMatrixError`] for incompatible shapes, unfactored expressions, or
+/// mismatched pole inputs. Rebuild K and P from their inputs after serialization.
 pub fn f_vector(
     s: impl Into<Expr>,
     pole_masses: impl Into<Expr>,
@@ -271,65 +279,138 @@ pub fn f_vector(
     p: impl Into<Expr>,
     phase_space: impl Into<Expr>,
 ) -> KMatrixResult<Expr> {
-    let s = s.into();
-    let pole_masses = pole_masses.into();
-    let k = k.into();
-    let p = p.into();
-    let phase_space = phase_space.into();
-    if s.shape()? != ExprShape::Scalar {
-        return Err(KMatrixError::InvalidShape(format!(
-            "s must be scalar, got {}",
-            s.shape()?
-        )));
+    let (s, pole_masses, k, p, phase_space) = (
+        s.into(),
+        pole_masses.into(),
+        k.into(),
+        p.into(),
+        phase_space.into(),
+    );
+    let k = k
+        .constructor_data::<PoleFactors>()
+        .filter(|k| k.production.is_none())
+        .ok_or(KMatrixError::InvalidPoleInputs("build k with k_matrix"))?;
+    let Some(
+        p @ PoleFactors {
+            production: Some(production),
+            ..
+        },
+    ) = p.constructor_data()
+    else {
+        return Err(KMatrixError::InvalidPoleInputs("build p with p_vector"));
+    };
+
+    if !same_source(&k.s, &s) || !same_source(&p.s, &s) {
+        return Err(KMatrixError::InvalidPoleInputs(
+            "s must match the values supplied to k_matrix and p_vector",
+        ));
     }
-    let ExprShape::Vector { len: poles } = pole_masses.shape()? else {
-        return Err(KMatrixError::InvalidShape(format!(
-            "pole_masses must be a vector, got {}",
-            pole_masses.shape()?
-        )));
-    };
-    let ExprShape::Vector { len: channels } = p.shape()? else {
-        return Err(KMatrixError::InvalidShape(format!(
-            "P must be a vector, got {}",
-            p.shape()?
-        )));
-    };
-    let expected_matrix = ExprShape::Matrix {
+    if !same_source(&k.pole_masses, &pole_masses) || !same_source(&p.pole_masses, &pole_masses) {
+        return Err(KMatrixError::InvalidPoleInputs(
+            "pole_masses must match the values supplied to k_matrix and p_vector",
+        ));
+    }
+    if !same_source(&k.g, &p.g) {
+        return Err(KMatrixError::InvalidPoleInputs(
+            "k_matrix and p_vector must use matching couplings and barriers",
+        ));
+    }
+    let g = &k.g;
+    let ExprShape::Matrix {
         rows: channels,
-        cols: channels,
+        cols: poles,
+    } = g.shape()?
+    else {
+        unreachable!("pole constructors build a channel-by-pole matrix");
     };
-    if k.shape()? != expected_matrix {
-        return Err(KMatrixError::InvalidShape(format!(
-            "K must be {expected_matrix}, got {}",
-            k.shape()?
-        )));
-    }
-    if phase_space.shape()? != expected_matrix {
-        return Err(KMatrixError::InvalidShape(format!(
-            "phase_space must be {expected_matrix}, got {}",
-            phase_space.shape()?
-        )));
-    }
-    if poles == 0 || channels == 0 {
-        return Err(KMatrixError::InvalidShape(
-            "F vectors require at least one channel and one pole".into(),
+    validate_shape(&phase_space, channel_matrix(channels), "phase_space")?;
+    let k_background = k.background.as_ref();
+    let p_background = p.background.as_ref();
+    let detunings = vector((0..poles).map(|pole| pole_masses.component(pole).powi(2) - &s));
+    let d = diag(&detunings)?;
+    let gt_c = matmul(g.transpose()?, &phase_space);
+    if let Some(k_background) = k_background {
+        // (I + K_bg C) F - G u = P_bg, and Gᵀ C F + D u = production.
+        let k_background_c = matmul(k_background, phase_space);
+        let channel_system = add_square_matrices(&eye(channels)?, &k_background_c, channels)?;
+        let system = block(&[vec![channel_system, -1.0 * g], vec![gt_c, d]])?;
+        let p_background = match p_background {
+            Some(p_background) => p_background.clone(),
+            None => zeros(ExprShape::Vector { len: channels })?,
+        };
+        let solution = solve(system, concatenate(&[p_background, production.clone()], 0)?);
+        return Ok(vector(
+            (0..channels).map(|channel| solution.component(channel)),
         ));
     }
 
-    let (pole_product, _) = pole_products(&s, &pole_masses, poles);
-    let kc = matmul(k, phase_space);
-    let mut system = Vec::with_capacity(channels * channels);
-    for row in 0..channels {
-        for col in 0..channels {
-            let identity = if row == col {
-                pole_product.clone()
-            } else {
-                Expr::from(0.0)
-            };
-            system.push(identity + kc.matrix_element(row, col));
+    // With no K background, substitute F = P_bg + G u and solve in pole space.
+    let system = add_square_matrices(&d, &matmul(&gt_c, g), poles)?;
+    Ok(match p_background {
+        Some(p_background) => {
+            let background_in_pole_space = matvec(gt_c, p_background);
+            let rhs =
+                vector((0..poles).map(|pole| {
+                    production.component(pole) - background_in_pole_space.component(pole)
+                }));
+            let resonant = matvec(g, solve(system, rhs));
+            vector(
+                (0..channels)
+                    .map(|channel| p_background.component(channel) + resonant.component(channel)),
+            )
         }
+        None => matvec(g, solve(system, production)),
+    })
+}
+
+// Compare exact source structure, even if callers built equivalent factors
+// separately or shared different subexpressions.
+fn same_source(left: &Expr, right: &Expr) -> bool {
+    let (left, right) = (left.to_graph(), right.to_graph());
+    let mut pending = vec![(left.root(), right.root())];
+    let mut seen = HashSet::new();
+    let local_key = |node: &ExprNode| {
+        node.map_children(|_| ExprId::from_index(0))
+            .structural_key()
+    };
+    while let Some((a, b)) = pending.pop() {
+        if !seen.insert((a, b)) {
+            continue;
+        }
+        if left.metadata(a) != right.metadata(b) {
+            return false;
+        }
+        let (a, b) = (&left.nodes()[a.index()], &right.nodes()[b.index()]);
+        if local_key(a) != local_key(b) {
+            return false;
+        }
+        pending.extend(a.children().zip(b.children()));
     }
-    Ok(solve(matrix_from_flat(channels, channels, system)?, p))
+    true
+}
+
+fn add_square_matrices(lhs: &Expr, rhs: &Expr, size: usize) -> KMatrixResult<Expr> {
+    let elements = (0..size).flat_map(|row| {
+        (0..size).map(move |col| lhs.matrix_element(row, col) + rhs.matrix_element(row, col))
+    });
+    Ok(matrix_from_flat(size, size, elements)?)
+}
+
+fn channel_matrix(channels: usize) -> ExprShape {
+    ExprShape::Matrix {
+        rows: channels,
+        cols: channels,
+    }
+}
+
+fn validate_shape(expr: &Expr, expected: ExprShape, name: &str) -> KMatrixResult<()> {
+    let actual = expr.shape()?;
+    if actual != expected {
+        return Err(KMatrixError::InvalidShape(format!(
+            "{name} must be {expected}, got {actual}"
+        )));
+    }
+    Ok(())
 }
 
 fn validate_pole_inputs(
@@ -383,34 +464,11 @@ fn validate_pole_inputs(
     Ok((channels, poles))
 }
 
-fn pole_products(s: &Expr, pole_masses: &Expr, poles: usize) -> (Expr, Vec<Expr>) {
-    let denominators = (0..poles)
-        .map(|pole| pole_masses.component(pole).powi(2) - s)
-        .collect::<Vec<_>>();
-    let pole_product = denominators
-        .iter()
-        .fold(Expr::from(1.0), |product, denominator| {
-            product * denominator
-        });
-    let reduced_products = (0..poles)
-        .map(|excluded| {
-            denominators
-                .iter()
-                .enumerate()
-                .filter(|(pole, _)| *pole != excluded)
-                .fold(Expr::from(1.0), |product, (_, denominator)| {
-                    product * denominator
-                })
-        })
-        .collect();
-    (pole_product, reduced_products)
-}
-
 #[cfg(test)]
 mod tests {
     use approx::assert_relative_eq;
     use laddu_compile::{CompileOptions, CompiledModel};
-    use laddu_expr::{BinaryOp, ExprNode, complex, matrix, parameters::Parameter};
+    use laddu_expr::{BinaryOp, complex, matrix, parameters::Parameter};
     use laddu_runtime::CpuBackend;
     use nalgebra::{Matrix2, Vector2};
     use num::complex::Complex64;
@@ -480,30 +538,36 @@ mod tests {
     }
 
     #[test]
-    fn one_channel_k_p_and_f_match_cleared_scalar_equation() {
+    fn one_channel_f_handles_a_singular_background_system() {
         let s = 1.5;
-        let masses = vector([2.0]);
-        let couplings = matrix([[3.0]]);
-        let barriers = matrix([[1.0]]);
-        let production = vector([Complex64::new(0.5, 0.25)]);
-        let k_background = matrix([[0.2]]);
-        let p_background = vector([Complex64::new(0.1, -0.05)]);
-        let phase_space = matrix([[Complex64::new(0.0, -0.4)]]);
-
-        let k = k_matrix_with_background(s, &masses, &couplings, &barriers, k_background).unwrap();
-        let p = p_vector_with_background(s, &masses, production, couplings, barriers, p_background)
-            .unwrap();
-        let f = f_vector(s, masses, &k, &p, phase_space).unwrap();
-
         let d = 4.0 - s;
-        let expected_k = 9.0 + 0.2 * d;
-        let expected_p = Complex64::new(0.5, 0.25) * 3.0 + Complex64::new(0.1, -0.05) * d;
-        let expected = expected_p / (d + expected_k * Complex64::new(0.0, -0.4));
+        let coupling = 3.0;
+        let beta = Complex64::new(0.5, 0.25);
+        let p_background = Complex64::new(0.1, -0.05);
+        let c = -1.0;
+        let k_background = 1.0; // I + K_bg C = 0, while the joint block is invertible.
+        let masses = vector([2.0]);
+        let couplings = matrix([[coupling]]);
+        let barriers = matrix([[1.0]]);
+        let k =
+            k_matrix_with_background(s, &masses, &couplings, &barriers, matrix([[k_background]]))
+                .unwrap();
+        let p = p_vector_with_background(
+            s,
+            &masses,
+            vector([beta]),
+            &couplings,
+            &barriers,
+            vector([p_background]),
+        )
+        .unwrap();
+        let f = f_vector(s, masses, k, p, matrix([[c]])).unwrap();
+
+        let expected = (p_background + beta * coupling / d)
+            / (1.0 + (k_background + coupling.powi(2) / d) * c);
         let actual = evaluate(f.component(0));
         assert_relative_eq!(actual.re, expected.re, epsilon = 1.0e-12);
         assert_relative_eq!(actual.im, expected.im, epsilon = 1.0e-12);
-        assert_relative_eq!(evaluate(k.matrix_element(0, 0)).re, expected_k);
-        assert_relative_eq!(evaluate(p.component(0)).re, expected_p.re);
     }
 
     #[test]
@@ -518,22 +582,11 @@ mod tests {
             Parameter::free("beta_im").with_initial(0.25),
         );
         let masses = vector([mass]);
-        let k = k_matrix_with_background(
-            s,
-            &masses,
-            matrix([[coupling]]),
-            matrix([[1.0]]),
-            matrix([[background]]),
-        )
-        .unwrap();
-        let p = p_vector(
-            s,
-            &masses,
-            vector([beta]),
-            matrix([[coupling]]),
-            matrix([[1.0]]),
-        )
-        .unwrap();
+        let couplings = matrix([[coupling]]);
+        let barriers = matrix([[1.0]]);
+        let k = k_matrix_with_background(s, &masses, &couplings, &barriers, matrix([[background]]))
+            .unwrap();
+        let p = p_vector(s, &masses, vector([beta]), &couplings, &barriers).unwrap();
         let expression = f_vector(s, masses, k, p, matrix([[phase_space]]))
             .unwrap()
             .component(0);
@@ -573,16 +626,15 @@ mod tests {
     }
 
     #[test]
-    fn cleared_pole_construction_contains_no_division_nodes() {
+    fn pole_space_solve_contains_no_division_nodes() {
+        let s = 1.2;
         let masses = vector([1.0, 2.0]);
-        let k = k_matrix(
-            1.2,
-            masses,
-            matrix([[0.3, 0.4], [0.5, 0.6]]),
-            matrix([[1.0, 1.0], [1.0, 1.0]]),
-        )
-        .unwrap();
-        assert!(!k.to_graph().nodes().iter().any(|node| {
+        let couplings = matrix([[0.3, 0.4], [0.5, 0.6]]);
+        let barriers = matrix([[1.0, 1.0], [1.0, 1.0]]);
+        let k = k_matrix(s, &masses, &couplings, &barriers).unwrap();
+        let p = p_vector(s, &masses, vector([0.8, -0.6]), &couplings, &barriers).unwrap();
+        let f = f_vector(s, masses, k, p, matrix([[0.4, 0.0], [0.0, 0.7]])).unwrap();
+        assert!(!f.to_graph().nodes().iter().any(|node| {
             matches!(
                 node,
                 ExprNode::Binary {
@@ -608,49 +660,68 @@ mod tests {
     #[test]
     fn two_channel_f_vector_matches_direct_non_diagonal_solve() {
         let s = 1.3;
-        let pole_masses = vector([1.5, 2.0]);
-        let couplings = matrix([[0.2, 0.4], [0.3, 0.5]]);
-        let barriers = matrix([[1.0, 0.8], [0.9, 1.1]]);
-        let production = vector([Complex64::new(0.6, 0.1), Complex64::new(-0.2, 0.3)]);
-        let k_background = matrix([[0.1, -0.02], [-0.02, 0.05]]);
-        let p_background = vector([Complex64::new(0.03, 0.01), Complex64::new(-0.04, 0.02)]);
-        let phase_space_values = [
+        let pole_masses = [1.5_f64, 2.0];
+        let couplings = [[0.2, 0.4], [0.3, 0.5]];
+        let barriers = [[1.0, 0.8], [0.9, 1.1]];
+        let production = [Complex64::new(0.6, 0.1), Complex64::new(-0.2, 0.3)];
+        let k_background = [[0.1, -0.02], [-0.02, 0.05]];
+        let p_background = [Complex64::new(0.03, 0.01), Complex64::new(-0.04, 0.02)];
+        let phase_space = [
             Complex64::new(0.1, -0.3),
             Complex64::new(0.02, 0.01),
             Complex64::new(-0.01, 0.03),
             Complex64::new(0.2, -0.25),
         ];
-        let phase_space = matrix_from_flat(2, 2, phase_space_values).unwrap();
-
-        let k =
-            k_matrix_with_background(s, &pole_masses, &couplings, &barriers, k_background).unwrap();
-        let p = p_vector_with_background(
+        let masses = vector(pole_masses);
+        let coupling_expr = matrix(couplings);
+        let barrier_expr = matrix(barriers);
+        let k_expr = k_matrix_with_background(
             s,
-            &pole_masses,
-            production,
-            &couplings,
-            &barriers,
-            p_background,
+            &masses,
+            &coupling_expr,
+            &barrier_expr,
+            matrix(k_background),
         )
         .unwrap();
-        let f = f_vector(s, pole_masses, &k, &p, phase_space).unwrap();
+        let p_expr = p_vector_with_background(
+            s,
+            &masses,
+            vector(production),
+            &coupling_expr,
+            &barrier_expr,
+            vector(p_background),
+        )
+        .unwrap();
+        let f = f_vector(
+            s,
+            masses,
+            &k_expr,
+            &p_expr,
+            matrix_from_flat(2, 2, phase_space).unwrap(),
+        )
+        .unwrap();
 
-        let k_numeric = Matrix2::new(
-            evaluate(k.matrix_element(0, 0)),
-            evaluate(k.matrix_element(0, 1)),
-            evaluate(k.matrix_element(1, 0)),
-            evaluate(k.matrix_element(1, 1)),
-        );
-        let p_numeric = Vector2::new(evaluate(p.component(0)), evaluate(p.component(1)));
-        let c_numeric = Matrix2::from_row_slice(&phase_space_values);
-        let pole_product = (1.5_f64.powi(2) - s) * (2.0_f64.powi(2) - s);
-        let expected = (Matrix2::identity() * Complex64::from(pole_product)
-            + k_numeric * c_numeric)
-            .lu()
-            .solve(&p_numeric)
-            .unwrap();
+        let g = Matrix2::from_fn(|channel, pole| {
+            Complex64::from(couplings[channel][pole] * barriers[channel][pole])
+        });
+        let d_inv = Matrix2::from_diagonal(&Vector2::from(
+            pole_masses.map(|mass| Complex64::from((mass.powi(2) - s).recip())),
+        ));
+        let c = Matrix2::from_row_slice(&phase_space);
+        let k = g * d_inv * g.transpose()
+            + Matrix2::from_fn(|row, col| Complex64::from(k_background[row][col]));
+        let p = g * d_inv * Vector2::from(production) + Vector2::from(p_background);
+        let expected = (Matrix2::identity() + k * c).lu().solve(&p).unwrap();
 
         for channel in 0..2 {
+            let standalone_p = evaluate(p_expr.component(channel));
+            assert_relative_eq!(standalone_p.re, p[channel].re, epsilon = 1.0e-12);
+            assert_relative_eq!(standalone_p.im, p[channel].im, epsilon = 1.0e-12);
+            for col in 0..2 {
+                let standalone_k = evaluate(k_expr.matrix_element(channel, col));
+                assert_relative_eq!(standalone_k.re, k[(channel, col)].re, epsilon = 1.0e-12);
+                assert_relative_eq!(standalone_k.im, k[(channel, col)].im, epsilon = 1.0e-12);
+            }
             let actual = evaluate(f.component(channel));
             assert_relative_eq!(actual.re, expected[channel].re, epsilon = 1.0e-12);
             assert_relative_eq!(actual.im, expected[channel].im, epsilon = 1.0e-12);
@@ -658,38 +729,33 @@ mod tests {
     }
 
     #[test]
-    fn cleared_form_evaluates_at_a_pole_without_dividing_by_zero() {
-        let pole_mass = 1.5;
-        let coupling = 0.4;
-        let production = Complex64::new(0.7, -0.2);
-        let phase_space = Complex64::new(0.1, -0.3);
-        let pole_masses = vector([pole_mass]);
-        let k = k_matrix(
-            pole_mass.powi(2),
-            &pole_masses,
-            matrix([[coupling]]),
-            matrix([[1.0]]),
-        )
-        .unwrap();
+    fn pole_space_solve_evaluates_at_a_multichannel_bare_pole() {
+        let mass = 1.25_f64;
+        let s = mass.powi(2);
+        let beta = Complex64::new(0.7, -0.2);
+        let c = Complex64::new(0.0, -0.4);
+        let masses = vector([mass]);
+        let couplings = matrix([[0.4], [0.2]]);
+        let k = k_matrix(s, &masses, &couplings, matrix([[1.0], [1.0]])).unwrap();
+        let barrier = Expr::from(1.0);
         let p = p_vector(
-            pole_mass.powi(2),
-            &pole_masses,
-            vector([production]),
-            matrix([[coupling]]),
-            matrix([[1.0]]),
+            s,
+            vector([mass]),
+            vector([beta]),
+            matrix([[0.4], [0.2]]),
+            matrix([[barrier.clone()], [barrier]]),
         )
         .unwrap();
         let f = f_vector(
-            pole_mass.powi(2),
-            pole_masses,
+            s,
+            masses,
             k,
             p,
-            matrix([[phase_space]]),
+            matrix([[c, Complex64::ZERO], [Complex64::ZERO, c]]),
         )
         .unwrap();
+        let expected = 0.4 * beta / ((0.4_f64.powi(2) + 0.2_f64.powi(2)) * c);
         let actual = evaluate(f.component(0));
-        let expected = production * coupling / (coupling.powi(2) * phase_space);
-        assert!(actual.re.is_finite() && actual.im.is_finite());
         assert_relative_eq!(actual.re, expected.re, epsilon = 1.0e-12);
         assert_relative_eq!(actual.im, expected.im, epsilon = 1.0e-12);
     }

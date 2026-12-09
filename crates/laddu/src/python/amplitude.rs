@@ -269,7 +269,7 @@ pub fn blatt_weisskopf_barriers(
 /// Returns
 /// -------
 /// Expr
-///     Channel-by-channel K-matrix.
+///     Channel-by-channel K-matrix with its bare poles.
 ///
 /// Raises
 /// ------
@@ -330,7 +330,7 @@ pub fn k_matrix(
 /// Returns
 /// -------
 /// Expr
-///     Channel production-vector expression.
+///     Bare channel production vector with its pole terms.
 ///
 /// Raises
 /// ------
@@ -375,20 +375,27 @@ pub fn p_vector(
     p: "Expr",
     phase_space: "Expr"
 ))]
-/// Unitarize a production vector with a K-matrix and phase space.
+/// Unitarize a production vector in the ``I + K C`` convention.
+///
+/// Pass the results of ``k_matrix`` and ``p_vector`` directly. Both builders
+/// must use the same mass and barrier-weighted coupling expressions. They
+/// accept their backgrounds independently. The solve uses their pole factors
+/// and can pass through a bare pole when the coupled system is invertible.
+/// If you serialize K and P separately, rebuild them from their inputs before
+/// calling this function.
 ///
 /// Parameters
 /// ----------
 /// s : Expr or complex
 ///     Squared invariant mass.
 /// pole_masses : Expr
-///     Pole-mass vector used to remove spurious singularities.
+///     Pole-mass vector shared by the K-matrix and production vector.
 /// k : Expr
-///     Channel-by-channel K-matrix.
+///     Expression returned by ``k_matrix``.
 /// p : Expr
-///     Bare production vector.
+///     Expression returned by ``p_vector``.
 /// phase_space : Expr
-///     Channel phase-space vector or diagonal matrix.
+///     Channel-by-channel phase-space matrix.
 ///
 /// Returns
 /// -------
@@ -400,7 +407,7 @@ pub fn p_vector(
 /// TypeError
 ///     If an argument cannot be converted to an expression.
 /// LadduError
-///     If expression dimensions are incompatible.
+///     If dimensions are incompatible or the inputs lack matching pole factors.
 pub fn f_vector(
     s: &Bound<'_, PyAny>,
     pole_masses: &Bound<'_, PyAny>,

@@ -4759,11 +4759,32 @@ mod tests {
     #[ignore = "requires a WGPU-compatible hardware adapter"]
     fn explicit_wgpu_solve_likelihood_value_and_gradient_match_cpu() {
         let x = event_scalar("x");
-        let amplitude = laddu_amplitudes::f_vector(
-            x.clone() + 4.0,
-            vector([1.0]),
+        let s = x.clone() + 4.0;
+        let masses = vector([1.0]);
+        let couplings = matrix([[0.4], [0.35]]);
+        let barriers = matrix([[1.0], [1.0]]);
+        let k = laddu_amplitudes::k_matrix_with_background(
+            &s,
+            &masses,
+            &couplings,
+            &barriers,
             matrix([[x.clone() + 0.5, 0.25.into()], [0.1.into(), x + 1.0]]),
-            vector([Expr::from(parameter!("scale", initial: 1.25)), 2.0.into()]),
+        )
+        .unwrap();
+        let p = laddu_amplitudes::p_vector_with_background(
+            &s,
+            &masses,
+            vector([Expr::from(parameter!("scale", initial: 1.25))]),
+            &couplings,
+            &barriers,
+            vector([0.0, 2.0]),
+        )
+        .unwrap();
+        let amplitude = laddu_amplitudes::f_vector(
+            s,
+            masses,
+            k,
+            p,
             matrix([
                 [complex(0.0, -0.2), 0.0.into()],
                 [0.0.into(), complex(0.0, -0.1)],
