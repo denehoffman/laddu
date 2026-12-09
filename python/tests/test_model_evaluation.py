@@ -8,6 +8,67 @@ import numpy as np
 
 
 class ModelEvaluationTests(unittest.TestCase):
+    def test_k_matrix_matches_physical_sheet_across_channel_threshold(self) -> None:
+        daughter = np.array([0.13957, 0.49368])
+        threshold = 2.0 * daughter[1]
+        pole = 1.08
+        beta = 0.20 + 0.19j
+        g = np.array([0.42, -0.09])
+        s_values = np.array([0.96, 0.98, threshold - 1e-5, threshold, threshold + 1e-5, 1.05, 1.23]) ** 2
+        data = ld.Dataset.from_arrays(p4s={}, scalars={'s': s_values})
+        s = ld.scalar('s')
+        poles = ld.vector([pole])
+        daughters = ld.vector(daughter.tolist())
+        couplings = ld.matrix(g[:, None].tolist())
+        barriers = ld.blatt_weisskopf_barriers(
+            s,
+            channel_mass_1=daughters,
+            channel_mass_2=daughters,
+            pole_masses=poles,
+            l=1,
+        )
+        c0, c1 = [ld.chew_mandelstam(s, mass1=m, mass2=m) for m in daughter.tolist()]
+        phase_space = ld.matrix([[c0, 0.0], [0.0, c1]])
+        production = ld.vector([ld.cparameter('beta', initial=beta)])
+        k = ld.k_matrix(s, pole_masses=poles, couplings=couplings, barriers=barriers)
+        p = ld.p_vector(s, pole_masses=poles, production=production, couplings=couplings, barriers=barriers)
+        amplitude = ld.f_vector(s, pole_masses=poles, k=k, p=p, phase_space=phase_space)
+
+        threshold_squared = (2.0 * daughter) ** 2
+        chi = 1.0 - threshold_squared / s_values[:, None]
+        r = np.sqrt(abs(chi))
+        c = np.where(
+            chi >= 0.0, r * (np.log((1.0 + r) / (1.0 - r)) / np.pi - 1j), r * (1.0 - 2.0 * np.arctan(r) / np.pi)
+        )
+        z = (s_values[:, None] - threshold_squared) / (4.0 * 0.1973**2)
+        z_pole = (pole**2 - threshold_squared) / (4.0 * 0.1973**2)
+        dressed_g = g * np.sqrt((2.0 * z / (1.0 + z)).astype(complex)) / np.sqrt(2.0 * z_pole / (1.0 + z_pole))
+        expected = dressed_g[:, 0] * beta / (pole**2 - s_values + np.sum(dressed_g**2 * c, axis=1))
+
+        execution = ld.Execution(backend='cpu', precision='f64')
+        model = ld.Model(amplitude[0])
+        for built in (model, ld.Model.from_json(model.to_json())):
+            np.testing.assert_allclose(built.evaluate(data, execution=execution), expected, atol=1e-12)
+        np.testing.assert_allclose(ld.Model(c1).evaluate(data, execution=execution), c[:, 1], atol=1e-12)
+
+    def test_f_vector_requires_matching_pole_factors(self) -> None:
+        s = ld.scalar('s')
+        poles = ld.vector([1.25])
+        couplings = ld.matrix([[0.3]])
+        barriers = ld.matrix([[1.0]])
+        phase_space = ld.matrix([[-0.4j]])
+        k = ld.k_matrix(s, pole_masses=poles, couplings=couplings, barriers=barriers)
+        p = ld.p_vector(
+            s, pole_masses=poles, production=ld.vector([1.0]), couplings=couplings, barriers=ld.matrix([[2.0]])
+        )
+
+        with self.assertRaisesRegex(ld.LadduError, 'matching couplings and barriers'):
+            ld.f_vector(s, pole_masses=poles, k=k, p=p, phase_space=phase_space)
+        with self.assertRaisesRegex(ld.LadduError, 'build k with k_matrix'):
+            ld.f_vector(s, pole_masses=poles, k=ld.matrix([[1.0]]), p=p, phase_space=phase_space)
+        with self.assertRaisesRegex(ld.LadduError, 'pole_masses must match'):
+            ld.f_vector(s, pole_masses=ld.vector([1.5]), k=k, p=p, phase_space=phase_space)
+
     def test_exact_extraction_is_opt_in_at_each_compile_point(self) -> None:
         expression = ld.parameter('x').tagged('term') + 0.0
         greedy = ld.Model(expression)

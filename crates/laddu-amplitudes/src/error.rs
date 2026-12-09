@@ -21,4 +21,7 @@ pub enum AmplitudeError {
     /// Coupled-channel input dimensions were incompatible.
     #[error("invalid K-matrix input shape: {0}")]
     InvalidShape(String),
+    /// Inputs to a pole-space solve did not retain a shared factorization.
+    #[error("invalid K-matrix pole inputs: {0}")]
+    InvalidPoleInputs(&'static str),
 }

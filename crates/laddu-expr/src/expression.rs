@@ -1,4 +1,5 @@
 use std::{
+    any::Any,
     collections::{HashMap, HashSet},
     fmt,
     hash::Hash,
@@ -995,6 +996,7 @@ struct DagNode {
     kind: DagNodeKind,
     metadata: ExprMetadata,
     shape: OnceLock<Result<ExprShape, ExprShapeError>>,
+    constructor_data: Option<Arc<dyn Any + Send + Sync>>,
 }
 
 #[derive(Clone, Debug)]
@@ -1185,8 +1187,23 @@ impl Expr {
                 kind,
                 metadata: ExprMetadata::new(source),
                 shape: OnceLock::new(),
+                constructor_data: None,
             }),
         }
+    }
+
+    /// Attaches in-memory data for another expression constructor to consume.
+    /// Expression operations and serialization do not use this data.
+    #[doc(hidden)]
+    pub fn with_constructor_data<T: Any + Send + Sync>(mut self, data: T) -> Self {
+        Arc::make_mut(&mut self.node).constructor_data = Some(Arc::new(data));
+        self
+    }
+
+    /// Returns the constructor data on this expression root, if present.
+    #[doc(hidden)]
+    pub fn constructor_data<T: Any>(&self) -> Option<&T> {
+        self.node.constructor_data.as_deref()?.downcast_ref()
     }
 
     /// Assigns a display name to the expression root.
@@ -1675,6 +1692,7 @@ impl Expr {
     fn with_metadata(self, f: impl FnOnce(&mut ExprMetadata)) -> Self {
         let mut node = (*self.node).clone();
         f(&mut node.metadata);
+        node.constructor_data = None;
         Self {
             node: Arc::new(node),
         }
