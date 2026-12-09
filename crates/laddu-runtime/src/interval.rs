@@ -4,7 +4,7 @@ use laddu_data::{
     data::{Dataset, EventBatch},
 };
 use laddu_expr::{
-    BinaryOp, ExprNode, P4Component, UnaryOp,
+    BinaryOp, ExprGraph, ExprNode, P4Component, UnaryOp,
     parameters::{ParamLayout, ParamState},
 };
 use laddu_kernel::ir::{KernelInstruction, KernelValueClass, KernelValueId, ScalarKernelIr};
@@ -66,7 +66,16 @@ impl IntervalModel {
     /// # Errors
     /// Returns an error for an invalid kernel, a non-scalar root, or nonfinite constants.
     pub fn prepare(model: &CompiledModel) -> Result<Self, IntervalError> {
-        let source = model.source_graph();
+        Self::prepare_for_source(model, model.source_graph())
+    }
+
+    /// Prepare a proof-specific source graph whose synthetic event inputs must
+    /// enclose the values of the expressions they replace.
+    #[doc(hidden)]
+    pub fn prepare_for_source(
+        model: &CompiledModel,
+        source: &ExprGraph,
+    ) -> Result<Self, IntervalError> {
         for id in source.reachable_post_order([source.root()]) {
             let finite = match &source.nodes()[id.index()] {
                 ExprNode::RealConst(value) => value.is_finite(),
@@ -90,7 +99,8 @@ impl IntervalModel {
                 )));
             }
         }
-        let (kernel, event_inputs) = ExecutablePlan::bounded_scalar_kernel(model)?;
+        let (kernel, event_inputs) =
+            ExecutablePlan::bounded_scalar_kernel_for_source(model, source)?;
         let solve_rows = SolveRows::new(&kernel, model.params());
         Ok(Self {
             kernel,

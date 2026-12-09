@@ -277,11 +277,103 @@ class ProvenEnvelopeTests(unittest.TestCase):
         assert report.proven_subdivisions == 0
         assert report.maximum_weight <= proven.maximum_weight
 
-    def test_proven_envelope_rejects_a_model(self) -> None:
+    def test_proven_envelope_uses_a_fixed_model(self) -> None:
         generator = decay_generator()
-        model = ld.Model(ld.Expr(1.0))
-        with self.assertRaisesRegex(ValueError, 'only when model is omitted'):
-            generator.unweighted(1, model, proven_envelope=True)
+        scale = ld.parameter('scale', initial=1.0)
+        model = ld.Model(1.0 + scale * ld.Vec4.event('a').pz ** 2)
+        certificate = generator.model_envelope(model, parameters={'scale': 2.0})
+        dataset, report = generator.unweighted(
+            N_EVENTS,
+            model=model,
+            parameters={'scale': 2.0},
+            proven_envelope=True,
+            max_proposals=1_000,
+            seed=17,
+        )
+        assert len(dataset) == N_EVENTS
+        assert report.proven_weight_interval == certificate.weight_interval
+        assert report.envelope == certificate.maximum_weight
+        assert report.maximum_weight <= certificate.maximum_weight
+        assert generator.model_envelope(model, parameters={'scale': 1.0}).maximum_weight < certificate.maximum_weight
+
+    def test_model_envelope_reports_missing_event_input(self) -> None:
+        generator = decay_generator()
+        with self.assertRaisesRegex(ld.LadduError, 'requires scalar column `missing`'):
+            generator.model_envelope(ld.Model(ld.scalar('missing')))
+
+    def test_scattering_model_envelopes_with_and_across_kmatrix_poles(self) -> None:
+        channel = ld.Channel(
+            'scattering with a generated mass',
+            edges=[
+                ld.Edge(
+                    'beam',
+                    p4='beam',
+                    particle=ld.particles.PHOTON,
+                    initial_momentum=ld.InitialMomentum.p4([8.5, 0.0, 0.0, 8.5]),
+                ),
+                ld.Edge(
+                    'target',
+                    p4='target',
+                    particle=ld.particles.PROTON,
+                    initial_momentum=ld.InitialMomentum.momentum([0.0, 0.0, 0.0]),
+                ),
+                ld.Edge('X', p4='X', output=True, mass_proposal=ld.MassProposal(1.16, high=1.23)),
+                ld.Edge('recoil', p4='recoil', particle=ld.particles.PROTON, output=True),
+            ],
+            vertices=[
+                ld.Vertex(
+                    'production',
+                    incoming=['beam', 'target'],
+                    outgoing=['X', 'recoil'],
+                    generation=ld.VertexProposal.t_exchange(incoming='beam', outgoing='X', uniform_fraction=0.2),
+                )
+            ],
+        )
+        s = ld.Vec4.event('X').m2()
+        poles = ld.vector([1.08])
+        couplings = ld.matrix([[0.30], [0.18]])
+        barriers = ld.matrix([[1.0], [1.0]])
+        phase_space = ld.matrix([[-0.4j, 0.0], [0.0, -0.6j]])
+        production = ld.vector([1.0 + 0.15j])
+        k = ld.amplitudes.k_matrix(s, pole_masses=poles, couplings=couplings, barriers=barriers)
+        p = ld.amplitudes.p_vector(s, pole_masses=poles, production=production, couplings=couplings, barriers=barriers)
+        f = ld.amplitudes.f_vector(s, pole_masses=poles, k=k, p=p, phase_space=phase_space)
+        model = ld.Model(1.0 + f[0].norm_sqr())
+        generator = ld.Generator(channel)
+        certificate = generator.model_envelope(model)
+        events, report = generator.unweighted(
+            N_EVENTS, model=model, proven_envelope=True, max_proposals=10_000, seed=17
+        )
+        assert len(events) == N_EVENTS
+        assert report.envelope == certificate.maximum_weight
+        assert report.maximum_weight <= certificate.maximum_weight
+
+        pole_mass = 1.20
+        poles = ld.vector([pole_mass])
+        k = ld.amplitudes.k_matrix(
+            s,
+            pole_masses=poles,
+            couplings=couplings,
+            barriers=barriers,
+            background=ld.matrix([[0.11, 0.03], [0.03, 0.08]]),
+        )
+        p = ld.amplitudes.p_vector(
+            s,
+            pole_masses=poles,
+            production=production,
+            couplings=couplings,
+            barriers=barriers,
+            background=ld.vector([0.02 + 0.035j, -0.01 + 0.011j]),
+        )
+        f = ld.amplitudes.f_vector(s, pole_masses=poles, k=k, p=p, phase_space=phase_space)
+        model = ld.Model(1.0 + f[0].norm_sqr())
+        events, report = generator.unweighted(
+            N_EVENTS, model=model, proven_envelope=True, max_proposals=10_000, seed=17
+        )
+        assert len(events) == N_EVENTS
+        mass_squared = ld.Model(s).evaluate(events, real=True)
+        assert min(mass_squared) < pole_mass**2 < max(mass_squared)
+        assert report.maximum_weight <= report.envelope
 
 
 if __name__ == '__main__':

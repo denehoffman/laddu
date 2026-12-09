@@ -136,7 +136,16 @@ impl ExecutablePlan {
     pub fn bounded_scalar_kernel(
         model: &CompiledModel,
     ) -> CompileResult<(ScalarKernelIr, Vec<CacheInput>)> {
-        let graph = model.bounded_graph()?;
+        Self::bounded_scalar_kernel_for_source(model, model.source_graph())
+    }
+
+    /// Lower a proof-specific source graph with the model's compilation options and parameter layout.
+    #[doc(hidden)]
+    pub fn bounded_scalar_kernel_for_source(
+        model: &CompiledModel,
+        source: &ExprGraph,
+    ) -> CompileResult<(ScalarKernelIr, Vec<CacheInput>)> {
+        let graph = model.bounded_graph(source)?;
         let mut reachable = vec![false; graph.nodes().len()];
         mark_reachable(&graph, [graph.root()], &mut reachable);
         let nodes = Self::ids_from_flags(reachable)?;
@@ -147,7 +156,6 @@ impl ExecutablePlan {
             inputs: Vec::new(),
             slots: HashMap::new(),
         };
-        let source = model.source_graph();
         let mut required = vec![false; source.nodes().len()];
         mark_reachable(source, [source.root()], &mut required);
         for (node, required) in source.nodes().iter().zip(required) {

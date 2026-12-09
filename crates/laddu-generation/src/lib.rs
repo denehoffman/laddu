@@ -34,6 +34,11 @@ use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 use thiserror::Error;
 
+mod proven;
+use proven::CertifiedModel;
+
+const KINEMATIC_TOLERANCE: f64 = 1.0e-9;
+
 pub use laddu_physics::generation::{
     AdaptiveTwoBodyDecay, InitialMomentum, InitialMomentumResult, MassProposal, MassProposalResult,
     NamedMass, NamedMomentum, ProposalResult, ProposalRng, ScalarProposalResult, ScalarSource,
@@ -322,6 +327,8 @@ pub enum EnvelopeMode {
     ///
     /// This mode is valid only for unit-model generation.
     ProvenPhaseSpace,
+    /// Prove a target-weight envelope for a fixed model and certify rejection decisions.
+    ProvenModel,
 }
 
 impl Default for EnvelopeMode {
@@ -342,12 +349,14 @@ pub enum EnvelopeKind {
     Pilot,
     /// A maryada interval enclosure of the unit-model phase-space weight.
     ProvenPhaseSpace,
+    /// A certified enclosure of proposal weight times the model intensity.
+    ProvenModel,
 }
 
-/// Diagnostics produced while proving a unit-model phase-space envelope.
+/// Diagnostics produced while proving a rejection-sampling envelope.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ProvenEnvelopeReport {
-    /// Full nonnegative enclosure of every phase-space proposal weight.
+    /// Full nonnegative enclosure of every target weight in the certified domain.
     pub weight_interval: Interval,
     /// Upper endpoint used as the rejection-sampling maximum.
     pub maximum_weight: f64,
@@ -385,16 +394,16 @@ pub struct GenerationReport {
     pub envelope_kind: Option<EnvelopeKind>,
     /// Number of adaptive envelope expansions.
     pub envelope_updates: usize,
-    /// Proven interval endpoints when the phase-space envelope was established analytically.
+    /// Proven target weight interval endpoints.
     #[serde(default)]
     pub proven_weight_interval: Option<(f64, f64)>,
-    /// Continuous proposal-coordinate count for a proven phase-space envelope.
+    /// Continuous proposal-coordinate count for a proven envelope.
     #[serde(default)]
     pub proven_continuous_dimensions: Option<usize>,
-    /// Analytical piecewise-region count for a proven phase-space envelope.
+    /// Analytical piecewise-region count for a proven envelope.
     #[serde(default)]
     pub proven_piecewise_regions: Option<usize>,
-    /// Adaptive subdivision count for a proven phase-space envelope.
+    /// Adaptive subdivision count for a proven envelope.
     #[serde(default)]
     pub proven_subdivisions: Option<usize>,
     /// Maximum target weight encountered.
@@ -429,7 +438,8 @@ impl GenerationReport {
 /// A prepared model and parameters used to weight generated proposals.
 #[derive(Clone, Debug)]
 pub struct ModelEvaluator {
-    prepared: PreparedModel,
+    model: Arc<CompiledModel>,
+    prepared: Option<PreparedModel>,
     params: ParamValues,
     required_scalars: HashSet<String>,
     execution: Execution,
@@ -450,11 +460,28 @@ impl ModelEvaluator {
         let prepared = PreparedModel::prepare(model, execution)?;
         let required_scalars = prepared.required_event_scalars().iter().cloned().collect();
         Ok(Self {
-            prepared,
+            model: Arc::new(model.clone()),
+            prepared: Some(prepared),
             params,
             required_scalars,
             execution: execution.clone(),
         })
+    }
+
+    /// Stores the model for [`EnvelopeMode::ProvenModel`] without initializing
+    /// a point-evaluation backend. The execution context supplies the memory pool.
+    pub fn for_proven_model(
+        model: &CompiledModel,
+        params: ParamValues,
+        execution: &Execution,
+    ) -> Self {
+        Self {
+            model: Arc::new(model.clone()),
+            prepared: None,
+            params,
+            required_scalars: HashSet::new(),
+            execution: execution.clone(),
+        }
     }
 
     /// Evaluate the positive-real model value for every event in a batch.
@@ -468,7 +495,11 @@ impl ModelEvaluator {
     /// is non-finite or not strictly positive.
     pub fn evaluate_batch(&self, batch: &EventBatch) -> GenerationResult<Vec<f64>> {
         let reduction = ReductionPlan::weighted_positive_real();
-        self.prepared
+        let prepared = match &self.prepared {
+            Some(prepared) => std::borrow::Cow::Borrowed(prepared),
+            None => std::borrow::Cow::Owned(PreparedModel::prepare(&self.model, &self.execution)?),
+        };
+        prepared
             .evaluate_batch(&self.params, batch)?
             .into_iter()
             .map(|value| {
@@ -1251,6 +1282,23 @@ impl ChannelGenerator {
         })
     }
 
+    /// Enclose the weight of every successful proposal for a fixed model.
+    ///
+    /// The target is the generated proposal correction times the real component
+    /// of the mathematical source expression evaluated at the generated inputs.
+    /// The upper endpoint is safe for rejection sampling and can exceed the supremum.
+    ///
+    /// # Errors
+    /// Returns an error for unsupported proposals or when a finite positive ceiling
+    /// and nonnegative model intensity cannot be verified on the proposal domain.
+    pub fn model_envelope(
+        &self,
+        model: &CompiledModel,
+        params: &ParamValues,
+    ) -> GenerationResult<ProvenEnvelopeReport> {
+        CertifiedModel::new(self, model, params)?.envelope(self)
+    }
+
     /// Generates weighted events and writes them to `sink`.
     ///
     /// # Errors
@@ -1347,11 +1395,13 @@ impl ChannelGenerator {
                 "the proven phase-space envelope is valid only when no model is supplied".into(),
             ));
         }
-        if matches!(config.envelope, EnvelopeMode::ProvenPhaseSpace)
-            && !matches!(config.envelope_overflow, EnvelopeOverflow::Error)
+        if matches!(
+            config.envelope,
+            EnvelopeMode::ProvenPhaseSpace | EnvelopeMode::ProvenModel
+        ) && !matches!(config.envelope_overflow, EnvelopeOverflow::Error)
         {
             return Err(GenerationError::InvalidConfiguration(
-                "the proven phase-space envelope requires envelope_overflow=Error".into(),
+                "a proven envelope requires envelope_overflow=Error".into(),
             ));
         }
         if config
@@ -1366,7 +1416,9 @@ impl ChannelGenerator {
         let schema = self.output_schema(false, config.diagnostics, config.index.as_ref())?;
         let pilot_limit = match config.envelope {
             EnvelopeMode::Pilot { proposals, .. } => proposals,
-            EnvelopeMode::Strict { .. } | EnvelopeMode::ProvenPhaseSpace => 0,
+            EnvelopeMode::Strict { .. }
+            | EnvelopeMode::ProvenPhaseSpace
+            | EnvelopeMode::ProvenModel => 0,
         };
         let usage = GenerationMemoryUse {
             event_limit: config.events.max(pilot_limit),
@@ -1400,6 +1452,7 @@ impl ChannelGenerator {
             )));
         }
         let mut proven_report = None;
+        let mut certified_model = None;
         let (mut bound, kind, pilot_count) = match config.envelope {
             EnvelopeMode::Strict { max_weight } => {
                 validate_bound(max_weight)?;
@@ -1449,6 +1502,19 @@ impl ChannelGenerator {
                 proven_report = Some(report);
                 (maximum, EnvelopeKind::ProvenPhaseSpace, 0)
             }
+            EnvelopeMode::ProvenModel => {
+                let model = model.ok_or_else(|| {
+                    GenerationError::InvalidConfiguration(
+                        "a proven model envelope requires a model".into(),
+                    )
+                })?;
+                let certified = CertifiedModel::new(self, &model.model, &model.params)?;
+                let report = certified.envelope(self)?;
+                let maximum = report.maximum_weight;
+                certified_model = Some((certified, report.weight_interval));
+                proven_report = Some(report);
+                (maximum, EnvelopeKind::ProvenModel, 0)
+            }
         };
         if let EnvelopeOverflow::Grow { safety_factor } = config.envelope_overflow
             && (!safety_factor.is_finite() || safety_factor <= 1.0)
@@ -1488,22 +1554,39 @@ impl ChannelGenerator {
                     0,
                     adaptations.as_ref(),
                 )?;
-                self.apply_model(&mut events, model)?;
                 let remaining_before_overflow = config.events - report.produced;
-                if let Some(last_needed) = events
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, event)| {
-                        acceptance_uniform(config.seed, event.index) * bound <= event.target_weight
-                    })
-                    .nth(remaining_before_overflow - 1)
-                    .map(|(position, _)| position + 1)
-                    && !events[..last_needed]
+                let certified_decisions = if let Some((certified, envelope)) = &certified_model {
+                    let mut accepted = 0;
+                    let mut decisions = Vec::new();
+                    for event in &mut events {
+                        let decision = certified.accept(event, *envelope, config.seed)?;
+                        decisions.push(decision);
+                        accepted += usize::from(decision);
+                        if accepted == remaining_before_overflow {
+                            break;
+                        }
+                    }
+                    events.truncate(decisions.len());
+                    Some(decisions)
+                } else {
+                    self.apply_model(&mut events, model)?;
+                    if let Some(last_needed) = events
                         .iter()
-                        .any(|event| event.target_weight > bound)
-                {
-                    events.truncate(last_needed);
-                }
+                        .enumerate()
+                        .filter(|(_, event)| {
+                            acceptance_uniform(config.seed, event.index) * bound
+                                <= event.target_weight
+                        })
+                        .nth(remaining_before_overflow - 1)
+                        .map(|(position, _)| position + 1)
+                        && !events[..last_needed]
+                            .iter()
+                            .any(|event| event.target_weight > bound)
+                    {
+                        events.truncate(last_needed);
+                    }
+                    None
+                };
                 update_report(&mut report, &events);
                 if let Some(overflow) = events
                     .iter()
@@ -1535,9 +1618,17 @@ impl ChannelGenerator {
                 let proposal_count = events.len();
                 let accepted = events
                     .into_iter()
-                    .filter(|event| {
-                        acceptance_uniform(config.seed, event.index) * bound <= event.target_weight
+                    .enumerate()
+                    .filter(|(i, event)| {
+                        certified_decisions.as_ref().map_or_else(
+                            || {
+                                acceptance_uniform(config.seed, event.index) * bound
+                                    <= event.target_weight
+                            },
+                            |decisions| decisions[*i],
+                        )
                     })
+                    .map(|(_, event)| event)
                     .take(remaining)
                     .collect::<Vec<_>>();
                 report.proposals += proposal_count;
@@ -2406,7 +2497,7 @@ fn validate_p4(name: &str, p4: RealVec4, mass: f64, index: u64) -> GenerationRes
             ),
         });
     }
-    let tolerance = 1e-9 * (1.0 + mass * mass + p4.e * p4.e);
+    let tolerance = KINEMATIC_TOLERANCE * (1.0 + mass * mass + p4.e * p4.e);
     if (p4.m2() - mass * mass).abs() > tolerance {
         return Err(GenerationError::Kinematics {
             index,
@@ -2428,10 +2519,10 @@ fn validate_indexed_conservation(
     let outgoing: RealVec4 = vertex.outgoing.iter().map(|&edge| p4s[edge]).sum();
     let residual = incoming - outgoing;
     let scale = incoming.e.abs().max(1.0);
-    if residual.e.abs() > 1e-9 * scale
-        || residual.px.abs() > 1e-9 * scale
-        || residual.py.abs() > 1e-9 * scale
-        || residual.pz.abs() > 1e-9 * scale
+    if residual.e.abs() > KINEMATIC_TOLERANCE * scale
+        || residual.px.abs() > KINEMATIC_TOLERANCE * scale
+        || residual.py.abs() > KINEMATIC_TOLERANCE * scale
+        || residual.pz.abs() > KINEMATIC_TOLERANCE * scale
     {
         return Err(GenerationError::Kinematics {
             index,
@@ -2616,6 +2707,136 @@ mod tests {
         assert_eq!(report.envelope_kind, Some(EnvelopeKind::ProvenPhaseSpace));
         assert_eq!(report.proven_weight_interval, Some(proven.weight_bounds()));
         assert!(report.maximum_weight <= proven.maximum_weight);
+    }
+
+    #[test]
+    fn proven_model_envelope_covers_decay_momenta_and_histogram_weights() {
+        use laddu_expr::{P4Component, event_p4_component, event_scalar, parameter};
+
+        let mut generator = decay_generator();
+        generator
+            .add_scalar(
+                "x",
+                ScalarSource::histogram(
+                    Histogram::new(vec![1.0, 0.0, 3.0], vec![0.0, 0.25, 0.75, 1.0]).unwrap(),
+                ),
+            )
+            .unwrap();
+        let expression = 1.0
+            + parameter!("scale") * event_p4_component("a", P4Component::Pz).powi(2)
+            + event_scalar("x");
+        let model = CompiledModel::from_expr(&expression).unwrap();
+        let parameters = model.params().values(&[2.0]).unwrap();
+        let certificate = generator.model_envelope(&model, &parameters).unwrap();
+        assert_eq!(certificate.continuous_dimensions, 3);
+        assert_eq!(certificate.piecewise_regions, 2);
+        assert!(certificate.weight_interval.inf() > 0.0);
+        let proposals = generator.propose_range(0, 2_000, 23, 0).unwrap();
+        let edge = generator
+            .edge_names
+            .iter()
+            .position(|name| name == "a")
+            .unwrap();
+        let maximum_seen = proposals
+            .iter()
+            .map(|event| {
+                let intensity = 1.0 + 2.0 * event.p4s[edge].pz.powi(2) + event.scalars[0];
+                let target = intensity * event.proposal_weight;
+                assert!(
+                    certificate.weight_interval.contains(target),
+                    "{target} outside {}",
+                    certificate.weight_interval
+                );
+                target
+            })
+            .fold(0.0, f64::max);
+        assert!(certificate.maximum_weight < 1.2 * maximum_seen);
+
+        let evaluator = ModelEvaluator::for_proven_model(&model, parameters, &Execution::default());
+        let mut config = UnweightedConfig::new(64).with_max_proposals(2_000);
+        config.seed = 23;
+        config.envelope = EnvelopeMode::ProvenModel;
+        config.diagnostics = true;
+        let mut small = config.clone();
+        small.memory = MemoryBudget::Bytes(32_768);
+        let (events, report) = generator
+            .generate_unweighted_dataset(config, Some(&evaluator))
+            .unwrap();
+        let (small_events, small_report) = generator
+            .generate_unweighted_dataset(small, Some(&evaluator))
+            .unwrap();
+        assert_eq!(report.envelope_kind, Some(EnvelopeKind::ProvenModel));
+        assert_eq!(
+            report.proven_weight_interval,
+            Some(certificate.weight_bounds())
+        );
+        assert_eq!(report.proposals, small_report.proposals);
+        assert_eq!(report.pilot_proposals, 0);
+        assert_eq!(report.produced, 64);
+        let mut a = Vec::new();
+        let mut b = Vec::new();
+        events.for_each_event(|event| a.push(event.p4(0))).unwrap();
+        small_events
+            .for_each_event(|event| b.push(event.p4(0)))
+            .unwrap();
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn proven_model_encloses_variable_beam_scattering_and_cascade() {
+        use laddu_expr::{P4Component, event_p4_component};
+
+        let generator = closure_generator();
+        let model =
+            CompiledModel::from_expr(&(1.0 + 0.01 * event_p4_component("ks1", P4Component::E)))
+                .unwrap();
+        let params = model.params().default_values();
+        let report = generator.model_envelope(&model, &params).unwrap();
+        let edge = generator
+            .edge_names
+            .iter()
+            .position(|name| name == "ks1")
+            .unwrap();
+        for event in generator.propose_range(0, 2_000, 41, 0).unwrap() {
+            let target = (1.0 + 0.01 * event.p4s[edge].e) * event.proposal_weight;
+            assert!(
+                report.weight_interval.contains(target),
+                "{target} outside {}",
+                report.weight_interval
+            );
+        }
+    }
+
+    #[test]
+    fn proven_model_rejects_a_pole_and_missing_event_inputs() {
+        use laddu_expr::event_scalar;
+
+        let mut generator = decay_generator();
+        generator
+            .add_scalar("x", ScalarSource::uniform(-1.0, 1.0))
+            .unwrap();
+        let pole = CompiledModel::from_expr(&(1.0 / event_scalar("x"))).unwrap();
+        assert!(matches!(
+            generator.model_envelope(&pole, &pole.params().default_values()),
+            Err(GenerationError::Model(_))
+        ));
+        let missing = CompiledModel::from_expr(&event_scalar("missing")).unwrap();
+        assert!(
+            matches!(generator.model_envelope(&missing, &missing.params().default_values()), Err(GenerationError::Model(message)) if message.contains("missing"))
+        );
+    }
+
+    #[test]
+    fn modeled_scattering_proof_requires_a_verified_density_floor() {
+        let mut generator = closure_generator();
+        generator.vertices[0].proposal =
+            VertexProposal::t_exchange(("gamma", "x"), TDistribution::exponential(4.0));
+        let model = CompiledModel::from_expr(&laddu_expr::Expr::from(1.0)).unwrap();
+        let params = model.params().default_values();
+        assert!(
+            matches!(generator.model_envelope(&model, &params), Err(GenerationError::InvalidConfiguration(message)) if message.contains("uniform transfer component"))
+        );
+        assert!(generator.phase_space_envelope().is_ok());
     }
 
     #[test]
