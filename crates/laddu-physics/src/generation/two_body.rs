@@ -227,8 +227,9 @@ pub(super) fn two_body_momentum(parent: f64, first: f64, second: f64) -> LadduPh
             first + second
         )));
     }
-    let lambda =
-        (parent * parent - (first + second).powi(2)) * (parent * parent - (first - second).powi(2));
+    let sum = first + second;
+    let difference = first - second;
+    let lambda = (parent * parent - sum * sum) * (parent * parent - difference * difference);
     Ok(lambda.max(0.0).sqrt() / (2.0 * parent))
 }
 

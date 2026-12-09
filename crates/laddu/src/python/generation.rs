@@ -417,17 +417,17 @@ impl PyGenerationReport {
         self.inner.envelope
     }
     #[getter]
-    /// float: Largest generated model weight.
+    /// float: Largest generated target weight. Proven-model diagnostics use interval midpoints.
     fn maximum_weight(&self) -> f64 {
         self.inner.maximum_weight
     }
     #[getter]
-    /// float: Smallest generated model weight.
+    /// float: Smallest generated target weight. Proven-model diagnostics use interval midpoints.
     fn minimum_weight(&self) -> f64 {
         self.inner.minimum_weight
     }
     #[getter]
-    /// float: Sum of generated model weights.
+    /// float: Sum of generated target weights. Proven-model diagnostics use interval midpoints.
     fn sum_weights(&self) -> f64 {
         self.inner.sum_weights
     }
@@ -603,6 +603,23 @@ impl PyGenerator {
             .map_err(to_py_err)
     }
 
+    /// Prove an enclosure of proposal weight times the model's real intensity.
+    ///
+    /// The model parameters are fixed for the proof. The maximum is a certified
+    /// upper bound. An error indicates the proposal or model could not be certified.
+    #[pyo3(signature = (model, *, parameters: "Sequence[float] | numpy.typing.NDArray[numpy.float32 | numpy.float64] | dict[str, float] | None" = None))]
+    fn model_envelope(
+        &self,
+        py: Python<'_>,
+        model: &PyModel,
+        parameters: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<PyProvenEnvelopeReport> {
+        let parameters = model_values(model, parameters)?;
+        py.detach(|| self.inner.model_envelope(&model.inner, &parameters))
+            .map(|inner| PyProvenEnvelopeReport { inner })
+            .map_err(to_py_err)
+    }
+
     #[pyo3(signature = (
         events,
         *,
@@ -741,7 +758,8 @@ impl PyGenerator {
     /// max_weight : float, optional
     ///     Strict known envelope. If omitted, estimate one with a pilot run.
     /// proven_envelope : bool, default=False
-    ///     Prove a fixed phase-space envelope with maryada. Requires ``model=None``.
+    ///     Prove a fixed envelope with maryada. With a model, certify each
+    ///     accept/reject decision against the mathematical source expression.
     /// pilot_proposals : int, default=10000
     ///     Number of proposals used for envelope estimation.
     /// safety_factor : float, default=2.0
@@ -802,11 +820,6 @@ impl PyGenerator {
                 "proven_envelope and max_weight are mutually exclusive",
             ));
         }
-        if proven_envelope && model.is_some() {
-            return Err(PyValueError::new_err(
-                "proven_envelope is valid only when model is omitted",
-            ));
-        }
         if proven_envelope && grow_envelope {
             return Err(PyValueError::new_err(
                 "proven_envelope cannot be combined with grow_envelope",
@@ -814,15 +827,21 @@ impl PyGenerator {
         }
         let evaluator = model
             .map(|model| {
-                ModelEvaluator::prepare(
-                    &model.inner,
-                    model_values(model, parameters)?,
-                    &execution.inner,
-                )
-                .map_err(to_py_err)
+                let parameters = model_values(model, parameters)?;
+                if proven_envelope {
+                    Ok(ModelEvaluator::for_proven_model(
+                        &model.inner,
+                        parameters,
+                        &execution.inner,
+                    ))
+                } else {
+                    ModelEvaluator::prepare(&model.inner, parameters, &execution.inner)
+                        .map_err(to_py_err)
+                }
             })
             .transpose()?;
         let envelope = match (proven_envelope, max_weight) {
+            (true, None) if model.is_some() => EnvelopeMode::ProvenModel,
             (true, None) => EnvelopeMode::ProvenPhaseSpace,
             (false, Some(max_weight)) => EnvelopeMode::Strict { max_weight },
             (false, None) => EnvelopeMode::Pilot {

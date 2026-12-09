@@ -270,8 +270,7 @@ impl TComponent {
                 let norm = if (power - 1.0).abs() < 1e-10 {
                     (b / a).log()
                 } else {
-                    (b.pow(Interval::from(1.0 - power))
-                        - a.pow(Interval::from(1.0 - power)))
+                    (b.pow(Interval::from(1.0 - power)) - a.pow(Interval::from(1.0 - power)))
                         / (1.0 - power)
                 };
                 let x = pole - local_low;
@@ -477,7 +476,15 @@ impl TDistribution {
             .sample(low, high, rng.uniform())?;
         let mut density = 0.0;
         for (weight, component) in &self.components {
-            density += weight / normalization * component.density(low, high, t)?;
+            let component_density = component.density(low, high, t)?;
+            if !component_density.is_finite() || component_density < 0.0 {
+                return Err(LadduPhysicsError::invalid_value(
+                    "t-proposal component density",
+                    "finite and nonnegative",
+                    component_density,
+                ));
+            }
+            density += weight / normalization * component_density;
         }
         if !density.is_finite() || density <= 0.0 {
             return Err(LadduPhysicsError::invalid_value(
@@ -582,6 +589,73 @@ pub struct TwoBodyScattering {
 }
 
 impl TwoBodyScattering {
+    /// Checks whether the proposal has a uniform density contribution for certification.
+    #[doc(hidden)]
+    pub fn has_proven_uniform_floor(&self) -> bool {
+        self.distribution
+            .components
+            .iter()
+            .any(|(_, component)| matches!(component, TComponent::Uniform))
+    }
+
+    /// Encloses the binary64 scattering weight using the uniform contributions
+    /// to the mixture density. Other components have nonnegative density on
+    /// every successful proposal.
+    #[doc(hidden)]
+    pub fn proven_weight_from_uniform_floor(
+        &self,
+        root: Interval,
+        incoming: [(&str, Interval); 2],
+        outgoing: [(&str, Interval); 2],
+    ) -> LadduPhysicsResult<Interval> {
+        let paired_mass = |edges: [(&str, Interval); 2], name: &str| {
+            edges
+                .into_iter()
+                .find(|(edge, _)| *edge == name)
+                .map(|(_, mass)| mass)
+                .ok_or_else(|| {
+                    LadduPhysicsError::invalid_relation(format!("unknown t-pairing edge `{name}`"))
+                })
+        };
+        let m1 = paired_mass(incoming, &self.incoming_edge)?;
+        let m3 = paired_mass(outgoing, &self.outgoing_edge)?;
+        let p_in = proven_two_body_momentum(root, incoming[0].1, incoming[1].1);
+        let p_out = proven_two_body_momentum(root, outgoing[0].1, outgoing[1].1);
+        let e1 = (m1.sqr() + p_in.sqr()).sqrt();
+        let e3 = (m3.sqr() + p_out.sqr()).sqrt();
+        let center = m1.sqr() + m3.sqr() - 2.0 * e1 * e3;
+        let span = 2.0 * p_in * p_out;
+        let low = center - span;
+        let high = center + span;
+        let low = self
+            .distribution
+            .t_min
+            .map_or(low, |limit| low.max(limit.into()));
+        let high = self
+            .distribution
+            .t_max
+            .map_or(high, |limit| high.min(limit.into()));
+        let width = (high - low).intersection(Interval::new(0.0, f64::INFINITY));
+        if width.is_empty() || width.sup() <= 0.0 {
+            return Ok(Interval::EMPTY);
+        }
+        let total = self.distribution.normalization()?;
+        let uniform = width.recip();
+        let mut density = Interval::ZERO;
+        let mut all_uniform = true;
+        for (weight, component) in &self.distribution.components {
+            if matches!(component, TComponent::Uniform) {
+                density += (*weight / total) * uniform;
+            } else {
+                all_uniform = false;
+            }
+        }
+        if !all_uniform {
+            density = Interval::new(density.inf(), f64::INFINITY);
+        }
+        Ok(Interval::ONE / ((16.0 * PI) * root * p_in * density))
+    }
+
     /// Construct a `t`-exchange proposal for the named edge pairing.
     pub fn t_exchange(
         pairing: (impl Into<String>, impl Into<String>),
@@ -697,12 +771,7 @@ impl TwoBodyScattering {
         incoming: [(&str, Interval); 2],
         outgoing: [(&str, Interval); 2],
     ) -> LadduPhysicsResult<Interval> {
-        self.proven_weight_bound_for_transfer(
-            root_s,
-            incoming,
-            outgoing,
-            Interval::new(0.0, 1.0),
-        )
+        self.proven_weight_bound_for_transfer(root_s, incoming, outgoing, Interval::new(0.0, 1.0))
     }
 
     /// Enclose the proposal correction over a normalized transfer subdomain.
@@ -762,14 +831,12 @@ impl TwoBodyScattering {
             return Ok(Interval::EMPTY);
         }
         let transfer_t = support_low + transfer * support_width;
-        let density_floor = self
-            .distribution
-            .proven_density_floor_on_interval(
-                support_low,
-                support_high,
-                transfer_t,
-                transfer_t,
-            )?;
+        let density_floor = self.distribution.proven_density_floor_on_interval(
+            support_low,
+            support_high,
+            transfer_t,
+            transfer_t,
+        )?;
         if !density_floor.is_finite() || density_floor <= 0.0 {
             if !self.distribution.has_pole_singularity_on(support_high) {
                 // A histogram subdomain can lie entirely in a zero-density
@@ -1001,11 +1068,12 @@ mod tests {
 
     #[test]
     fn local_exponential_transfer_bound_tightens_on_high_t_branch() {
-        let proposal = TwoBodyScattering::t_exchange(
-            ("beam", "x"),
-            TDistribution::exponential(3.0),
-        );
-        let incoming = [("beam", Interval::from(0.0)), ("target", Interval::from(0.0))];
+        let proposal =
+            TwoBodyScattering::t_exchange(("beam", "x"), TDistribution::exponential(3.0));
+        let incoming = [
+            ("beam", Interval::from(0.0)),
+            ("target", Interval::from(0.0)),
+        ];
         let outgoing = [("x", Interval::from(0.5)), ("r", Interval::from(0.7))];
         let root_s = Interval::from(3.0);
         let global = proposal
@@ -1014,16 +1082,16 @@ mod tests {
         let high_t = proposal
             .proven_weight_bound_for_transfer(root_s, incoming, outgoing, Interval::new(0.5, 1.0))
             .unwrap();
-        assert!(high_t.sup() < global.sup(), "{high_t} was not tighter than {global}");
+        assert!(
+            high_t.sup() < global.sup(),
+            "{high_t} was not tighter than {global}"
+        );
     }
 
     #[test]
     fn local_histogram_density_distinguishes_gaps_and_positive_bins() {
-        let histogram = Histogram::new(
-            vec![1.0, 0.0, 3.0, 2.0],
-            vec![-8.0, -4.0, -2.0, -0.5, 0.0],
-        )
-        .unwrap();
+        let histogram =
+            Histogram::new(vec![1.0, 0.0, 3.0, 2.0], vec![-8.0, -4.0, -2.0, -0.5, 0.0]).unwrap();
         let component = TComponent::Histogram {
             histogram: histogram.clone(),
         };

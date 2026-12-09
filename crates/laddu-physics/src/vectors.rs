@@ -218,7 +218,7 @@ impl RealVec3 {
 
     /// Create a [`RealVec4`] with this vector as the 3-momentum and the given mass
     pub fn with_mass(&self, mass: f64) -> RealVec4 {
-        let e = f64::sqrt(mass.powi(2) + self.mag2());
+        let e = f64::sqrt(mass * mass + self.mag2());
         RealVec4::new(e, self.px(), self.py(), self.pz())
     }
 

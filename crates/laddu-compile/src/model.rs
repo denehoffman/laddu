@@ -626,12 +626,14 @@ impl CompiledModel {
         &self.source_graph
     }
 
-    pub(crate) fn bounded_graph(&self) -> CompileResult<std::borrow::Cow<'_, ExprGraph>> {
+    pub(crate) fn bounded_graph<'a>(
+        &self,
+        source: &'a ExprGraph,
+    ) -> CompileResult<std::borrow::Cow<'a, ExprGraph>> {
         if !self.options.optimize {
-            return Ok(std::borrow::Cow::Borrowed(&self.source_graph));
+            return Ok(std::borrow::Cow::Borrowed(source));
         }
-        let search = Cas::import(self.source_graph.clone(), self.options.optimization_budget)
-            .search_bounded();
+        let search = Cas::import(source.clone(), self.options.optimization_budget).search_bounded();
         let (graph, _) = search.extract_execution_with_solver_seconds(0.0)?;
         Ok(std::borrow::Cow::Owned(graph))
     }
