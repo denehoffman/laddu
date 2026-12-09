@@ -60,6 +60,38 @@ fn evaluates_event_scalars() {
 }
 
 #[test]
+fn point_evaluation_retains_complex_sqrt_and_log_of_real_event_values() {
+    let schema = Arc::new(Schema::new(std::iter::empty::<&str>(), ["x"], false).unwrap());
+    let batch = EventBatch::new(schema, vec![], vec![Arc::from([-4.0, 4.0])], None).unwrap();
+    let x = event_scalar("x");
+    for (expression, expected) in [
+        (x.sqrt(), [Complex64::new(0.0, 2.0), Complex64::from(2.0)]),
+        (
+            x.log(),
+            [
+                Complex64::new(4.0_f64.ln(), std::f64::consts::PI),
+                Complex64::from(4.0_f64.ln()),
+            ],
+        ),
+    ] {
+        for options in [
+            CompileOptions::default(),
+            CompileOptions::without_optimizations(),
+        ] {
+            let model = CompiledModel::from_expr_with_options(&expression, &options).unwrap();
+            let plan =
+                CpuBackend.prepare_with_execution_mode(&model, CpuExecutionMode::Interpreter);
+            let params = model.params().default_values();
+            assert_gradient_close(
+                &plan.evaluate_batch(&params, &batch).unwrap(),
+                &expected,
+                1e-12,
+            );
+        }
+    }
+}
+
+#[test]
 fn scalar_cache_matches_direct_evaluation_across_real_and_complex_domains() {
     let x = event_scalar("x");
     let expression = complex(

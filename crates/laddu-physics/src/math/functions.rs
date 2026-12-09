@@ -1,6 +1,6 @@
 use std::f64::consts::PI;
 
-use laddu_expr::{Expr, ExprNode, ExprShape};
+use laddu_expr::{Expr, ExprNode, ExprShape, atan2, complex};
 use num::complex::Complex64;
 use serde::{Deserialize, Serialize};
 
@@ -200,10 +200,20 @@ pub fn chew_mandelstam(s: impl Into<Expr>, mass1: impl Into<Expr>, mass2: impl I
     let s = s.into();
     let mass1 = mass1.into();
     let mass2 = mass2.into();
-    let chi_plus = 1.0 - (&mass1 + &mass2).powi(2) / &s;
-    let rho = rho(&s, &mass1, &mass2, Sheet::Physical);
-    (rho.clone() * ((&chi_plus + &rho) / (&chi_plus - rho)).log()
-        - &chi_plus * ((&mass2 - &mass1) / (&mass1 + &mass2)) * (&mass2 / mass1).log())
+    let above_threshold = &s - (&mass1 + &mass2).powi(2);
+    let above_pseudothreshold = &s - (&mass1 - &mass2).powi(2);
+    let chi_plus = &above_threshold / &s;
+    let a = above_threshold.sqrt();
+    let b = above_pseudothreshold.sqrt();
+    // With the two physical-sheet roots the log argument is (a + b)/(a - b),
+    // or -(a + b)^2/(4 m1 m2). Evaluate its log without forming a negative
+    // real argument whose signed zero can change during expression lowering.
+    // The angle sum is +π on the upper rim and -π in the lower half-plane.
+    let im_s = s.imag();
+    let cut_angle = atan2(&im_s, -1.0) + atan2(&im_s, 1.0);
+    let log_ratio = 2.0 * (&a + &b).log() - (4.0 * &mass1 * &mass2).log() - complex(0.0, cut_angle);
+    let rho = &a * &b / s;
+    (rho * log_ratio - &chi_plus * ((&mass2 - &mass1) / (&mass1 + &mass2)) * (&mass2 / mass1).log())
         / PI
 }
 
@@ -369,6 +379,38 @@ mod test {
     fn assert_complex_relative_eq(actual: Complex64, expected: Complex64, epsilon: f64) {
         assert_relative_eq!(actual.re, expected.re, epsilon = epsilon);
         assert_relative_eq!(actual.im, expected.im, epsilon = epsilon);
+    }
+
+    #[test]
+    fn chew_mandelstam_is_finite_through_the_two_body_threshold() {
+        let threshold = 1.0;
+        let s = laddu_expr::event_scalar("s");
+        let expression = chew_mandelstam(s, 0.5, 0.5);
+        let model = CompiledModel::from_expr(&expression).unwrap();
+        let plan = CpuBackend.prepare(&model);
+        let parameters = model.params().default_values();
+        for s in [0.75, threshold, 1.25] {
+            let x: f64 = 1.0 - threshold / s;
+            let expected = if x >= 0.0 {
+                let rho = x.sqrt();
+                Complex64::new(rho * ((1.0 + rho) / (1.0 - rho)).ln() / PI, -rho)
+            } else {
+                let eta = (-x).sqrt();
+                Complex64::from(eta * (1.0 - 2.0 * eta.atan() / PI))
+            };
+            let event = std::collections::HashMap::from([("s".to_owned(), s)]);
+            assert_complex_relative_eq(
+                plan.evaluate_with_event(&parameters, &event).unwrap(),
+                expected,
+                EPS,
+            );
+        }
+        for imaginary in [-0.01, 0.01] {
+            let s = Complex64::new(1.25, imaginary);
+            let rho = (Complex64::ONE - 1.0 / s).sqrt();
+            let expected = rho * ((rho + 1.0) / (rho - 1.0)).ln() / PI;
+            assert_complex_relative_eq(evaluate(chew_mandelstam(s, 0.5, 0.5)), expected, EPS);
+        }
     }
 
     fn p4(px: f64, py: f64, pz: f64, e: f64) -> crate::vectors::Vec4 {
