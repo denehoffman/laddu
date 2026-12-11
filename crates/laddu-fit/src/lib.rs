@@ -8,6 +8,12 @@
 
 pub use ganesh;
 
+mod bounded;
+pub use bounded::{
+    BoundedSearchOptions, minimize_bounded, minimize_bounded_with_checkpoint,
+    minimize_bounded_with_options,
+};
+
 use std::{
     iter::Sum,
     marker::PhantomData,
@@ -39,6 +45,12 @@ pub enum FitError {
     /// The underlying ganesh optimizer or sampler failed.
     #[error(transparent)]
     Optimizer(#[from] GaneshError),
+    /// Certified likelihood preparation failed.
+    #[error(transparent)]
+    LikelihoodBounds(#[from] laddu_likelihood::LikelihoodBoundsError),
+    /// The certified minimizer failed while evaluating an enclosure.
+    #[error(transparent)]
+    CertifiedOptimizer(#[from] GaneshError<laddu_likelihood::LikelihoodBoundsError>),
     /// A backend scalar could not be represented as an `f64`.
     #[error("ganesh scalar value cannot be represented as f64")]
     ScalarConversion,
