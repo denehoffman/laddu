@@ -5,11 +5,11 @@ use std::{
 
 use approx::{AbsDiffEq, RelativeEq};
 use auto_ops::{impl_op_ex, impl_op_ex_commutative};
-use laddu_expr::{Expr, P4Component, ValueKind, atan2, event_p4_component, vector};
+use laddu_expr::{Expr, P4Component, atan2, event_p4_component, vector};
 use nalgebra::{Vector3, Vector4};
 use serde::{Deserialize, Serialize};
 
-use crate::{LadduPhysicsError, LadduPhysicsResult};
+use crate::{LadduPhysicsError, LadduPhysicsResult, math::is_real_scalar};
 
 fn dot3<'a, T>(lhs: [&'a T; 3], rhs: [&'a T; 3]) -> T
 where
@@ -971,12 +971,7 @@ fn lorentz_gamma(beta: &Vec3) -> Expr {
 }
 
 fn kinematic_sqrt(value: Expr) -> Expr {
-    let graph = value.to_graph();
-    let mut semantics = Vec::with_capacity(graph.nodes().len());
-    for node in graph.nodes() {
-        semantics.push(node.semantics(&semantics));
-    }
-    if semantics[graph.root().index()].value_kind == ValueKind::Real {
+    if is_real_scalar(&value) {
         value.sqrt()
     } else {
         value.csqrt()
