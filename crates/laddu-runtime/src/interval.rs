@@ -11,7 +11,9 @@ use laddu_kernel::ir::{KernelInstruction, KernelValueClass, KernelValueId, Scala
 use maryada::{DComplexIntervalMatrix, DComplexIntervalVector};
 use thiserror::Error;
 
+mod prepared;
 mod solve_rows;
+pub use prepared::{IntervalRowBounds, PreparedIntervalDataset};
 use solve_rows::SolveRows;
 
 pub use laddu_compile::CacheInput as EventInput;
@@ -203,6 +205,15 @@ impl IntervalModel {
             ));
         }
         let parameters = self.parameter_values(parameter_box)?;
+        self.validate_event_schema(dataset)?;
+        let mut output = Vec::new();
+        for batch in dataset.batches()? {
+            self.extend_batch(&parameters, &batch?, &mut output)?;
+        }
+        Ok(output)
+    }
+
+    fn validate_event_schema(&self, dataset: &Dataset) -> Result<(), IntervalError> {
         let schema = dataset.schema()?;
         for input in &self.event_inputs {
             let exists = match input {
@@ -213,11 +224,7 @@ impl IntervalModel {
                 return Err(missing_input(input));
             }
         }
-        let mut output = Vec::new();
-        for batch in dataset.batches()? {
-            self.extend_batch(&parameters, &batch?, &mut output)?;
-        }
-        Ok(output)
+        Ok(())
     }
 
     fn parameter_values(&self, free: &[Interval]) -> Result<Vec<Interval>, IntervalError> {
@@ -265,8 +272,22 @@ impl IntervalModel {
         batch: &EventBatch,
         output: &mut Vec<ComplexBounds>,
     ) -> Result<(), IntervalError> {
-        let columns = self
-            .event_inputs
+        let columns = self.event_columns(batch)?;
+        let mut workspace = self.workspace();
+        let mut events = vec![Interval::ZERO; columns.len()];
+        let offset = output.len();
+        for row in 0..batch.len() {
+            self.read_event(&columns, row, offset + row, &mut events)?;
+            output.push(self.evaluate(parameters, &events, &mut workspace, Some(offset + row))?);
+        }
+        Ok(())
+    }
+
+    fn event_columns<'a>(
+        &self,
+        batch: &'a EventBatch,
+    ) -> Result<Vec<EventColumn<'a>>, IntervalError> {
+        self.event_inputs
             .iter()
             .map(|input| {
                 match input {
@@ -279,22 +300,24 @@ impl IntervalModel {
                 }
                 .ok_or_else(|| missing_input(input))
             })
-            .collect::<Result<Vec<_>, _>>()?;
-        let mut workspace = self.workspace();
-        let mut events = vec![Interval::ZERO; columns.len()];
-        let offset = output.len();
-        for row in 0..batch.len() {
-            for ((column, slot), input) in columns.iter().zip(&mut events).zip(&self.event_inputs) {
-                let point = column.get(row);
-                if !point.is_finite() {
-                    return Err(IntervalError::Input(format!(
-                        "nonfinite event input {input:?} at row {}",
-                        offset + row
-                    )));
-                }
-                *slot = Interval::from(point);
+            .collect()
+    }
+
+    fn read_event(
+        &self,
+        columns: &[EventColumn<'_>],
+        row: usize,
+        index: usize,
+        events: &mut [Interval],
+    ) -> Result<(), IntervalError> {
+        for ((column, slot), input) in columns.iter().zip(events).zip(&self.event_inputs) {
+            let point = column.get(row);
+            if !point.is_finite() {
+                return Err(IntervalError::Input(format!(
+                    "nonfinite event input {input:?} at row {index}"
+                )));
             }
-            output.push(self.evaluate(parameters, &events, &mut workspace, Some(offset + row))?);
+            *slot = Interval::from(point);
         }
         Ok(())
     }
@@ -316,7 +339,7 @@ impl IntervalModel {
                     parameters,
                     events,
                     values,
-                    &self.solve_rows,
+                    Some(&self.solve_rows),
                     index,
                 )
                 .map_err(|(operation, reason)| IntervalError::Unresolved {
@@ -361,6 +384,7 @@ impl EventColumn<'_> {
     }
 }
 
+#[derive(Clone)]
 enum Value {
     Scalar(ComplexBounds),
     Vector(DComplexIntervalVector<Interval>),
@@ -400,7 +424,7 @@ impl Value {
         parameters: &[Interval],
         events: &[Interval],
         values: &[Option<Self>],
-        solve_rows: &SolveRows,
+        solve_rows: Option<&SolveRows>,
         index: usize,
     ) -> Result<Self, (&'static str, String)> {
         let value = |id| Self::at(values, id);
@@ -471,7 +495,7 @@ impl Value {
             KernelInstruction::Solve { matrix, rhs } => {
                 let matrix = value(*matrix).matrix();
                 let rhs = value(*rhs).vector();
-                let vector = match solve_rows.evaluate(index, matrix, rhs) {
+                let vector = match solve_rows.and_then(|rows| rows.evaluate(index, matrix, rhs)) {
                     Some(vector) => vector,
                     None => matrix
                         .try_solve(rhs)

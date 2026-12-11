@@ -69,6 +69,7 @@ impl ReverseState<'_> {
         op: BinaryOp,
         lhs: KernelValueId,
         rhs: KernelValueId,
+        output: KernelValueId,
         adjoint: KernelValueId,
     ) -> AutodiffResult<(KernelValueId, KernelValueId)> {
         Ok(match op {
@@ -78,8 +79,13 @@ impl ReverseState<'_> {
             BinaryOp::Div => {
                 let one = self.real(1.0)?;
                 let lhs_derivative = self.binary(BinaryOp::Div, one, rhs)?;
-                let rhs_squared = self.mul(rhs, rhs)?;
-                let quotient = self.binary(BinaryOp::Div, lhs, rhs_squared)?;
+                let quotient = if self.interval_quotient {
+                    // A rectangular enclosure of rhs² can include zero even if rhs excludes it.
+                    self.mul(output, lhs_derivative)?
+                } else {
+                    let rhs_squared = self.mul(rhs, rhs)?;
+                    self.binary(BinaryOp::Div, lhs, rhs_squared)?
+                };
                 let rhs_derivative = self.unary(UnaryOp::Neg, quotient)?;
                 (
                     self.mul_conj(adjoint, lhs_derivative)?,

@@ -211,6 +211,11 @@ impl GradientKernelIr {
         &self.values
     }
 
+    /// Consume the kernel and return its value program and output IDs.
+    pub fn into_program(self) -> (Vec<KernelValue>, Vec<KernelValueId>) {
+        (self.values, self.outputs)
+    }
+
     /// Returns the primal scalar output identifier.
     pub fn primal_root(&self) -> KernelValueId {
         self.primal_root

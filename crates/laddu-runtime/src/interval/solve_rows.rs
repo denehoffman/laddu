@@ -81,7 +81,7 @@ impl SolveRows {
         matrix: &DComplexIntervalMatrix<Interval>,
         rhs: &DComplexIntervalVector<Interval>,
     ) -> Option<DComplexIntervalVector<Interval>> {
-        let row = self.selected[instruction]?;
+        let row = self.selected.get(instruction).copied().flatten()?;
         if matrix.nrows() > CACHE_DIMENSION {
             return None;
         }

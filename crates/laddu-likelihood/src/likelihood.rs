@@ -23,6 +23,12 @@ use laddu_runtime::{
     PreparedNormalizationDiagnostics, RuntimeError,
 };
 
+mod bounded;
+pub use bounded::{
+    IntervalDerivativeOrder, LikelihoodBounds, LikelihoodBoundsError, LikelihoodDifferentialBounds,
+    LikelihoodEnclosure, LikelihoodSearchBounds, LikelihoodSearchEnclosure,
+};
+
 #[cfg(test)]
 thread_local! {
     pub(crate) static TAGGED_PROJECTION_PREPARATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -262,6 +268,29 @@ pub trait StochasticObjective: Objective {
 pub trait LikelihoodTerm: Debug + Send + Sync {
     /// Returns the unique term name.
     fn name(&self) -> &str;
+
+    /// Prepare an outward-rounded enclosure of this resolved term in global free-parameter order.
+    ///
+    /// # Errors
+    /// Returns an error for terms without a certified enclosure or if preparation fails.
+    fn prepare_bounds(&self) -> Result<LikelihoodEnclosure<'_>, LikelihoodBoundsError> {
+        Err(LikelihoodBoundsError::UnsupportedTerm(
+            self.name().to_owned(),
+        ))
+    }
+
+    /// Optionally prepare repeated interval evaluation with rigorous derivative enclosures.
+    ///
+    /// # Errors
+    /// Returns an error if the term cannot be prepared for interval evaluation.
+    fn prepare_search_bounds(
+        &self,
+    ) -> Result<LikelihoodSearchEnclosure<'_>, LikelihoodBoundsError> {
+        let bounds = self.prepare_bounds()?;
+        Ok(Box::new(move |domain, _| {
+            Ok(LikelihoodDifferentialBounds::value(bounds(domain)?))
+        }))
+    }
 
     /// Stable built-in identity used by versioned fit-artifact binding.
     fn artifact_identity(&self) -> Option<String> {
@@ -1459,6 +1488,16 @@ impl NllTerm {
 }
 
 impl LikelihoodTerm for NllTerm {
+    fn prepare_bounds(&self) -> Result<LikelihoodEnclosure<'_>, LikelihoodBoundsError> {
+        self.prepare_intensity_bounds(false)
+    }
+
+    fn prepare_search_bounds(
+        &self,
+    ) -> Result<LikelihoodSearchEnclosure<'_>, LikelihoodBoundsError> {
+        self.prepare_intensity_search(false)
+    }
+
     fn name(&self) -> &str {
         self.name.as_str()
     }
@@ -1740,6 +1779,16 @@ impl ExtendedNllTerm {
 }
 
 impl LikelihoodTerm for ExtendedNllTerm {
+    fn prepare_bounds(&self) -> Result<LikelihoodEnclosure<'_>, LikelihoodBoundsError> {
+        self.inner.prepare_intensity_bounds(true)
+    }
+
+    fn prepare_search_bounds(
+        &self,
+    ) -> Result<LikelihoodSearchEnclosure<'_>, LikelihoodBoundsError> {
+        self.inner.prepare_intensity_search(true)
+    }
+
     fn name(&self) -> &str {
         self.inner.name()
     }
@@ -1909,6 +1958,16 @@ impl RidgePenalty {
 }
 
 impl LikelihoodTerm for RidgePenalty {
+    fn prepare_bounds(&self) -> Result<LikelihoodEnclosure<'_>, LikelihoodBoundsError> {
+        self.inner.prepare_parameter_bounds()
+    }
+
+    fn prepare_search_bounds(
+        &self,
+    ) -> Result<LikelihoodSearchEnclosure<'_>, LikelihoodBoundsError> {
+        self.inner.prepare_parameter_search()
+    }
+
     fn name(&self) -> &str {
         self.inner.name()
     }
@@ -1987,6 +2046,16 @@ impl LassoPenalty {
 }
 
 impl LikelihoodTerm for LassoPenalty {
+    fn prepare_bounds(&self) -> Result<LikelihoodEnclosure<'_>, LikelihoodBoundsError> {
+        self.inner.prepare_parameter_bounds()
+    }
+
+    fn prepare_search_bounds(
+        &self,
+    ) -> Result<LikelihoodSearchEnclosure<'_>, LikelihoodBoundsError> {
+        self.inner.prepare_parameter_search()
+    }
+
     fn name(&self) -> &str {
         self.inner.name()
     }
@@ -2068,6 +2137,16 @@ impl GaussianPrior {
 }
 
 impl LikelihoodTerm for GaussianPrior {
+    fn prepare_bounds(&self) -> Result<LikelihoodEnclosure<'_>, LikelihoodBoundsError> {
+        self.inner.prepare_parameter_bounds()
+    }
+
+    fn prepare_search_bounds(
+        &self,
+    ) -> Result<LikelihoodSearchEnclosure<'_>, LikelihoodBoundsError> {
+        self.inner.prepare_parameter_search()
+    }
+
     fn name(&self) -> &str {
         self.inner.name()
     }
@@ -2149,6 +2228,16 @@ impl GaussianLikelihoodTerm {
 }
 
 impl LikelihoodTerm for GaussianLikelihoodTerm {
+    fn prepare_bounds(&self) -> Result<LikelihoodEnclosure<'_>, LikelihoodBoundsError> {
+        self.inner.prepare_parameter_bounds()
+    }
+
+    fn prepare_search_bounds(
+        &self,
+    ) -> Result<LikelihoodSearchEnclosure<'_>, LikelihoodBoundsError> {
+        self.inner.prepare_parameter_search()
+    }
+
     fn name(&self) -> &str {
         self.inner.name()
     }
@@ -2306,6 +2395,16 @@ impl GaussianNllTerm {
 }
 
 impl LikelihoodTerm for GaussianNllTerm {
+    fn prepare_bounds(&self) -> Result<LikelihoodEnclosure<'_>, LikelihoodBoundsError> {
+        self.prepare_gaussian_bounds()
+    }
+
+    fn prepare_search_bounds(
+        &self,
+    ) -> Result<LikelihoodSearchEnclosure<'_>, LikelihoodBoundsError> {
+        self.prepare_gaussian_search()
+    }
+
     fn name(&self) -> &str {
         self.name.as_str()
     }

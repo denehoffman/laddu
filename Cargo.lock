@@ -1801,6 +1801,7 @@ dependencies = [
  "laddu-data",
  "laddu-expr",
  "laddu-runtime",
+ "maryada",
  "mpi",
  "mpi_test",
  "num",

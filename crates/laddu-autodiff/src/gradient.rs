@@ -5,7 +5,7 @@ mod validate;
 
 use std::collections::HashMap;
 
-use laddu_expr::{UnaryOp, parameters::ParamId};
+use laddu_expr::{BinaryOp, UnaryOp, parameters::ParamId};
 use laddu_kernel::ir::{
     GradientKernelIr, KernelInstruction, KernelIrBuilder, KernelValueId, KernelValueKind,
     OutputComponent, ScalarKernelIr,
@@ -25,7 +25,83 @@ pub fn gradient_ir(
     free_params: &[ParamId],
     component: OutputComponent,
 ) -> AutodiffResult<GradientKernelIr> {
-    ReverseState::new(primal, component).build(free_params)
+    ReverseState::new(primal, component, false).build(free_params)
+}
+
+/// Build a gradient kernel for interval replay, sharing identical scalar instructions
+/// and reusing the primal quotient in division pullbacks.
+///
+/// # Errors
+/// Returns an error if the kernel cannot be differentiated or the derivative IR is invalid.
+pub fn interval_gradient_ir(
+    primal: &ScalarKernelIr,
+    free_params: &[ParamId],
+    component: OutputComponent,
+) -> AutodiffResult<GradientKernelIr> {
+    ReverseState::new(primal, component, true).build(free_params)
+}
+
+/// Append the upper triangle of the Hessian to a real-component gradient program.
+///
+/// The gradient's output IDs remain the first outputs. Hessian entries then
+/// follow in row-major upper-triangular order. The gradient program is a prefix
+/// of the result so evaluators can share all of its intermediates.
+///
+/// # Errors
+/// Returns an error if a gradient output cannot be differentiated.
+pub fn interval_hessian_ir(
+    gradient: &GradientKernelIr,
+    free_params: &[ParamId],
+) -> AutodiffResult<GradientKernelIr> {
+    if gradient.outputs().len() != free_params.len() {
+        return Err(AutodiffError::InvalidKernel(
+            "gradient and parameter dimensions differ".into(),
+        ));
+    }
+    let mut outputs = gradient.outputs().to_vec();
+    let mut values = gradient.values().to_vec();
+    for (i, &root) in gradient.outputs().iter().enumerate() {
+        let scalar = ScalarKernelIr::new(values, root)?;
+        let (program, derivatives) =
+            interval_gradient_ir(&scalar, &free_params[i..], OutputComponent::Real)?.into_program();
+        values = program;
+        outputs.extend(derivatives);
+    }
+    Ok(GradientKernelIr::new(
+        values,
+        gradient.primal_root(),
+        outputs,
+        gradient.component(),
+    )?)
+}
+
+#[derive(PartialEq, Eq, Hash)]
+enum ScalarInstruction {
+    Real(u64),
+    ComplexConstant(u64, u64),
+    Complex(usize, usize),
+    Unary(UnaryOp, usize),
+    Binary(BinaryOp, usize, usize),
+    Add(Vec<usize>),
+    Mul(Vec<usize>),
+}
+
+impl ScalarInstruction {
+    fn key(instruction: &KernelInstruction) -> Option<Self> {
+        let index = |id: &KernelValueId| id.index();
+        Some(match instruction {
+            KernelInstruction::RealConstant(value) => Self::Real(value.to_bits()),
+            KernelInstruction::ComplexConstant(value) => {
+                Self::ComplexConstant(value.re.to_bits(), value.im.to_bits())
+            }
+            KernelInstruction::Complex { re, im } => Self::Complex(index(re), index(im)),
+            KernelInstruction::Unary { op, input } => Self::Unary(*op, index(input)),
+            KernelInstruction::Binary { op, lhs, rhs } => Self::Binary(*op, index(lhs), index(rhs)),
+            KernelInstruction::Add(inputs) => Self::Add(inputs.iter().map(index).collect()),
+            KernelInstruction::Mul(inputs) => Self::Mul(inputs.iter().map(index).collect()),
+            _ => return None,
+        })
+    }
 }
 
 struct ReverseState<'a> {
@@ -34,10 +110,16 @@ struct ReverseState<'a> {
     adjoints: AdjointStore,
     parameter_nodes: HashMap<ParamId, Vec<KernelValueId>>,
     pub(super) component: OutputComponent,
+    interval_quotient: bool,
+    shared: Option<HashMap<ScalarInstruction, KernelValueId>>,
 }
 
 impl<'a> ReverseState<'a> {
-    fn new(primal: &'a ScalarKernelIr, component: OutputComponent) -> Self {
+    fn new(
+        primal: &'a ScalarKernelIr,
+        component: OutputComponent,
+        interval_quotient: bool,
+    ) -> Self {
         let mut parameter_nodes: HashMap<ParamId, Vec<KernelValueId>> = HashMap::new();
         for (index, value) in primal.values().iter().enumerate() {
             if let KernelInstruction::Parameter(parameter) = value.instruction {
@@ -53,6 +135,18 @@ impl<'a> ReverseState<'a> {
             adjoints: AdjointStore::new(primal.values()),
             parameter_nodes,
             component,
+            interval_quotient,
+            shared: interval_quotient.then(|| {
+                primal
+                    .values()
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, value)| {
+                        ScalarInstruction::key(&value.instruction)
+                            .map(|key| (key, KernelValueId::from_index(i)))
+                    })
+                    .collect()
+            }),
         }
     }
 
@@ -154,7 +248,7 @@ impl<'a> ReverseState<'a> {
             }
             KernelInstruction::Binary { op, lhs, rhs } => {
                 let (lhs_contribution, rhs_contribution) =
-                    self.binary_pullback(*op, *lhs, *rhs, adjoint[0])?;
+                    self.binary_pullback(*op, *lhs, *rhs, primal, adjoint[0])?;
                 self.accumulate(*lhs, &[lhs_contribution])?;
                 self.accumulate(*rhs, &[rhs_contribution])?;
             }
@@ -710,7 +804,7 @@ mod tests {
             KernelValueId::from_index(0),
         )
         .unwrap();
-        let state = ReverseState::new(&primal, OutputComponent::Real);
+        let state = ReverseState::new(&primal, OutputComponent::Real, false);
 
         let matrix_error = state
             .expect_matrix_kind(KernelValueId::from_index(0), "matrix test")
