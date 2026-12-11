@@ -1235,19 +1235,21 @@ dependencies = [
 
 [[package]]
 name = "ganesh"
-version = "0.31.0"
+version = "0.32.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "305f905f860fcb158cd3cfd41b4d90952b0f558bfd71e8055d300afa89e7885d"
+checksum = "b78031c92156e76308bfafe6b5c688abe16cdfba8627647ddbacbc9d50fef7ea"
 dependencies = [
  "ciborium",
  "ctrlc",
  "dyn-clone",
  "fastrand",
  "logsumexp",
+ "maryada",
  "nalgebra",
  "numpy",
  "parking_lot 0.13.0",
  "pyo3",
+ "rayon",
  "rustfft",
  "serde",
  "serde_json",
