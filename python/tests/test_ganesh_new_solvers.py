@@ -19,7 +19,12 @@ def gaussian_target(*, bounds=None, observed=2.0, square=False):
 def test_bounded_fit_certifies_a_nonconvex_global_minimum(taylor_bounds):
     target = gaussian_target(bounds=(-2.0, 2.0), observed=1.0, square=True)
     fit = target.fit(config=ld.BoundedFitConfig(absolute_tolerance=1e-8, taylor_bounds=taylor_bounds))
+    assert isinstance(fit, ld.BoundedFitResult)
     assert fit.converged, fit.stop_reason
+    assert fit.minimum is not None
+    assert fit.gap is not None
+    assert fit.parameters is not None
+    assert fit.sample_gap is not None
     assert fit.minimum[0] <= 0.0 <= fit.minimum[1]
     assert fit.gap <= 1e-8
     assert abs(fit.parameters['x']) == pytest.approx(1.0)
@@ -31,9 +36,11 @@ def test_bounded_fit_verifies_the_initial_point_within_the_effective_box():
     target = gaussian_target(bounds=(-2.0, 2.0), observed=1.0, square=True)
     config = ld.BoundedFitConfig(bounds={'x': (-1.5, 1.5)}, taylor_bounds=True)
     partial = target.fit(initial={'x': -1.0}, config=config, max_evaluations=1)
+    assert isinstance(partial, ld.BoundedFitResult)
     assert partial.stop_reason == 'evaluation_limit'
     assert partial.parameters == {'x': -1.0}
     assert partial.sample_objective == (0.0, 0.0)
+    assert partial.sample_gap is not None
     assert math.isinf(partial.sample_gap)
     assert (partial.box_evaluations, partial.singleton_evaluations) == (0, 1)
     with pytest.raises(ld.LadduError, match='inside the search box'):
@@ -49,12 +56,19 @@ def test_bounded_extended_fit_keeps_certificate_on_budget_stop():
     optimum = 2.0 * (2.0 - 2.0 * math.log(2.0))
 
     partial = target.fit(config=ld.BoundedFitConfig(), max_evaluations=2)
+    assert isinstance(partial, ld.BoundedFitResult)
+    assert partial.minimum is not None
+    assert partial.gap is not None
     assert partial.stop_reason == 'evaluation_limit'
     assert partial.box_evaluations + partial.singleton_evaluations == 2
     assert partial.minimum[0] <= optimum <= partial.minimum[1]
     assert partial.gap > 0.0
 
     fit = target.fit(config=ld.BoundedFitConfig(bounds={'rate': (1.0, 2.5)}, absolute_tolerance=0.01))
+    assert isinstance(fit, ld.BoundedFitResult)
+    assert fit.minimum is not None
+    assert fit.sample_objective is not None
+    assert fit.parameters is not None
     assert fit.converged, fit.stop_reason
     assert fit.minimum[0] <= optimum <= fit.minimum[1]
     assert fit.sample_objective[0] <= target.value(fit.parameters) + 1e-12
@@ -75,6 +89,8 @@ def test_bounded_shape_fit_encloses_weighted_accepted_normalization_at_singleton
     with pytest.raises(ld.LadduError, match='finite ordered bounds'):
         target.fit(config=ld.BoundedFitConfig())
     fit = target.fit(config=ld.BoundedFitConfig(bounds={'rate': (point, point)}))
+    assert isinstance(fit, ld.BoundedFitResult)
+    assert fit.minimum is not None
     assert fit.converged
     assert fit.minimum[0] <= expected <= fit.minimum[1]
     assert fit.parameters == {'rate': point}
@@ -86,9 +102,11 @@ def test_bounded_fit_does_not_certify_a_point_with_an_undefined_objective():
     data = ld.Dataset.from_arrays(p4s={}, scalars={'one': [1.0]})
     target = ld.Likelihood([ld.ExtendedNLL(model, data=data, accepted_mc=data)])
     fit = target.fit(config=ld.BoundedFitConfig(), max_evaluations=2)
+    assert isinstance(fit, ld.BoundedFitResult)
     assert fit.stop_reason == 'evaluation_limit'
     assert fit.parameters is None
     assert fit.sample_objective is None
+    assert fit.gap is not None
     assert math.isinf(fit.gap)
 
 
@@ -105,9 +123,12 @@ def test_bounded_fit_does_not_certify_a_point_with_an_undefined_objective():
 def test_call_bounds_apply_to_each_fit_family(config):
     target = gaussian_target(bounds=(-2.0, 2.0), observed=0.75)
     result = target.fit(config=config, bounds={'x': (-0.5, 0.25)})
-    parameters = result.named_parameters if hasattr(result, 'named_parameters') else result.parameters
+    parameters = result.named_parameters if isinstance(result, ld.FitResult) else result.parameters
+    assert parameters is not None
     assert parameters['x'] == pytest.approx(0.25, abs=1e-3)
-    assert target.fit().named_parameters['x'] == pytest.approx(0.75)
+    default_fit = target.fit()
+    assert isinstance(default_fit, ld.FitResult)
+    assert default_fit.named_parameters['x'] == pytest.approx(0.75)
 
 
 def test_strict_bounds_keep_omitted_support_and_validate_initial():
@@ -119,6 +140,7 @@ def test_strict_bounds_keep_omitted_support_and_validate_initial():
     )
     target = ld.Likelihood([ld.GaussianNLL(model, data=data, observed='observed', sigma='error')])
     fit = target.fit(bounds={'x': (0.25, 0.25)})
+    assert isinstance(fit, ld.FitResult)
     assert fit.named_parameters == pytest.approx({'x': 0.25, 'y': 1.0})
     with pytest.raises(ValueError, match='inside the effective fit bounds'):
         target.fit(initial={'x': 0.0, 'y': 0.5}, bounds={'x': (0.25, 0.35)})
@@ -133,8 +155,12 @@ def test_certified_fit_can_resume_with_a_verified_better_seed():
         config=ld.BoundedFitConfig(taylor_bounds=True),
         max_evaluations=4,
     )
+    assert isinstance(job, ld.BoundedFitResult)
+    assert job.minimum is not None
     config = ld.BoundedFitConfig(resume=job)
     resumed = target.fit(config=config, initial={'x': 1.0}, max_evaluations=1)
+    assert isinstance(resumed, ld.BoundedFitResult)
+    assert resumed.minimum is not None
     assert resumed.box_evaluations == job.box_evaluations
     assert resumed.singleton_evaluations == job.singleton_evaluations + 1
     assert resumed.parameters == {'x': 1.0}
@@ -142,6 +168,8 @@ def test_certified_fit_can_resume_with_a_verified_better_seed():
     assert resumed.minimum[0] == job.minimum[0]
     assert resumed.minimum[1] < job.minimum[1]
     later = target.fit(config=ld.BoundedFitConfig(resume=resumed), max_evaluations=10_000)
+    assert isinstance(later, ld.BoundedFitResult)
+    assert later.gap is not None
     assert later.converged
     assert later.gap <= 1e-6
     assert later.box_evaluations >= resumed.box_evaluations
@@ -156,14 +184,18 @@ def test_certified_fit_can_resume_with_a_verified_better_seed():
 def test_certified_resume_inherits_tolerance_with_an_optional_override():
     target = gaussian_target(bounds=(-2.0, 2.0), observed=1.0, square=True)
     proof = target.fit(config=ld.BoundedFitConfig(absolute_tolerance=1.25))
+    assert isinstance(proof, ld.BoundedFitResult)
+    assert proof.gap is not None
     assert proof.converged
     assert 1e-6 < proof.gap <= 1.25
 
     inherited = target.fit(config=ld.BoundedFitConfig(resume=proof), max_evaluations=0)
+    assert isinstance(inherited, ld.BoundedFitResult)
     assert inherited.converged
     assert inherited.minimum == proof.minimum
 
     tightened = target.fit(config=ld.BoundedFitConfig(resume=proof, absolute_tolerance=1e-6), max_evaluations=0)
+    assert isinstance(tightened, ld.BoundedFitResult)
     assert tightened.stop_reason == 'evaluation_limit'
     assert tightened.minimum == proof.minimum
 
@@ -172,11 +204,13 @@ def test_certified_boxes_can_be_passed_to_local_fits():
     target = gaussian_target(bounds=(-2.0, 2.0), observed=1.0, square=True)
     config = ld.BoundedFitConfig(bounds={'x': (-2.0, 0.0)}, taylor_bounds=True)
     proof = target.fit(config=config, bounds={'x': (0.0, 2.0)}, max_evaluations=6)
+    assert isinstance(proof, ld.BoundedFitResult)
     assert proof.viable_boxes
     for box in proof.viable_boxes:
         lower, upper = box['x']
         assert 0.0 <= lower <= upper <= 2.0
         candidate = target.fit(bounds=box)
+        assert isinstance(candidate, ld.FitResult)
         assert lower <= candidate.named_parameters['x'] <= upper
     assert any(lo <= 1.0 <= hi for lo, hi in (box['x'] for box in proof.viable_boxes))
     ld.ganesh.CertifiedConfig(bounds=[(-2.0, 2.0)], taylor_bounds=True, initial=[1.0], max_evaluations=20)
@@ -193,6 +227,7 @@ def test_restarts_respect_call_bounds(parallel):
 
 def test_projected_gradient_reaches_box_boundary():
     result = gaussian_target(bounds=(0.0, 1.0)).fit(config=ld.ganesh.ProjectedGradientConfig(step_size=0.5))
+    assert isinstance(result, ld.FitResult)
     assert result.converged, result.terminal_message
     assert result.values == pytest.approx([1.0])
 
@@ -242,6 +277,7 @@ def test_batched_optimizer_dispatch(config):
     result = gaussian_target(bounds=(-3.0, 3.0)).fit(
         config=config(), parallel=True, terminators=[ld.ganesh.MaxSteps(5)], seed=19
     )
+    assert isinstance(result, ld.FitResult)
     assert np.isfinite(result.objective)
     assert result.parameter_names == ['x']
 
@@ -319,5 +355,6 @@ def test_least_squares_fit_uses_the_evaluation_budget():
 
 def test_local_fit_exposes_the_evaluation_budget_stop():
     result = gaussian_target(observed=5.0, square=True).fit(max_evaluations=2)
+    assert isinstance(result, ld.FitResult)
     assert result.stop_reason == 'evaluation_limit'
     assert np.isfinite(result.objective)

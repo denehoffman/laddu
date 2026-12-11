@@ -66,7 +66,7 @@ class ProjectionSetTests(unittest.TestCase):
         with pytest.raises(ld.LadduError, match='at least one projection'):
             section.project({})
         with pytest.raises(TypeError):
-            section.project({'invalid': 1.0})  # ty: ignore[invalid-argument-type]
+            section.project({'invalid': 1.0})
         assert (
             result.components['signal'].central[1] + result.components['background'].central[1]
             != result.total.central[1]

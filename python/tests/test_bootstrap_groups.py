@@ -85,6 +85,7 @@ def test_native_bootstrap_fit_uses_configured_groups():
     signal, mc = term('signal')
     likelihood = ld.Likelihood([signal])
     fitted = likelihood.fit(default_callbacks=False, terminators=[ld.ganesh.LBFGSBInfNormGTerminator(eps_abs=1e-7)])
+    assert isinstance(fitted, ld.FitResult)
     ensemble = likelihood.bootstrap_fit(
         3,
         initial=fitted.values,

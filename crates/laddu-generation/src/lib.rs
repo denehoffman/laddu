@@ -2727,10 +2727,11 @@ mod tests {
             + event_scalar("x");
         let model = CompiledModel::from_expr(&expression).unwrap();
         let parameters = model.params().values(&[2.0]).unwrap();
-        let certificate = generator.model_envelope(&model, &parameters).unwrap();
-        assert_eq!(certificate.continuous_dimensions, 3);
-        assert_eq!(certificate.piecewise_regions, 2);
-        assert!(certificate.weight_interval.inf() > 0.0);
+        let proven_envelope = generator.model_envelope(&model, &parameters).unwrap();
+        assert_eq!(proven_envelope.continuous_dimensions, 3);
+        assert_eq!(proven_envelope.piecewise_regions, 2);
+        let weight_interval = proven_envelope.weight_interval;
+        assert!(weight_interval.inf() > 0.0);
         let proposals = generator.propose_range(0, 2_000, 23, 0).unwrap();
         let edge = generator
             .edge_names
@@ -2743,14 +2744,13 @@ mod tests {
                 let intensity = 1.0 + 2.0 * event.p4s[edge].pz.powi(2) + event.scalars[0];
                 let target = intensity * event.proposal_weight;
                 assert!(
-                    certificate.weight_interval.contains(target),
-                    "{target} outside {}",
-                    certificate.weight_interval
+                    weight_interval.contains(target),
+                    "target weight {target} is outside the proven interval {weight_interval}"
                 );
                 target
             })
             .fold(0.0, f64::max);
-        assert!(certificate.maximum_weight < 1.2 * maximum_seen);
+        assert!(proven_envelope.maximum_weight < 1.2 * maximum_seen);
 
         let evaluator = ModelEvaluator::for_proven_model(&model, parameters, &Execution::default());
         let mut config = UnweightedConfig::new(64).with_max_proposals(2_000);
@@ -2768,7 +2768,7 @@ mod tests {
         assert_eq!(report.envelope_kind, Some(EnvelopeKind::ProvenModel));
         assert_eq!(
             report.proven_weight_interval,
-            Some(certificate.weight_bounds())
+            Some(proven_envelope.weight_bounds())
         );
         assert_eq!(report.proposals, small_report.proposals);
         assert_eq!(report.pilot_proposals, 0);

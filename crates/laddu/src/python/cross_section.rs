@@ -192,7 +192,7 @@ impl PyCrossSection {
     /// Project one axis group, or a mapping of names to axis groups.
     /// A mapping shares preparation and returns a dictionary; other inputs
     /// return one CrossSectionProjection.
-    #[pyo3(signature = (axes: "Axis | Sequence[Axis] | dict[str, Axis | Sequence[Axis]]", *, components=None))]
+    #[pyo3(signature = (axes: "Axis | Sequence[Axis] | dict[str, Axis | Sequence[Axis]]", *, components: "dict[str, Sequence[str]] | None" = None))]
     fn project<'py>(
         &self,
         py: Python<'py>,
