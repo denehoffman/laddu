@@ -72,7 +72,7 @@ fields such as `values`, `parameter_names`, `objective`, `converged`, and
 `diagnostics`. `covariance` and `standard_errors` are available when the chosen
 optimizer computed them. They include the factor of two appropriate to the
 $-2\ln\mathcal L$ Hessian; the unchanged ganesh summary at
-`raw_ganesh_summary` contains ganesh's inverse-Hessian covariance.
+`raw` contains ganesh's inverse-Hessian covariance.
 
 `aic` and `bic` use $Q_\mathrm{data} + 2k$ and $Q_\mathrm{data} + k\ln n$,
 respectively. Here $Q_\mathrm{data}$ is the data likelihood in $-2\ln\mathcal L$
@@ -90,8 +90,9 @@ same observations with the same weighting and likelihood convention.
 
 ### Choose algorithms and callbacks
 
-`fit(config=None)` keeps the existing L-BFGS-B default. Pass any of the ganesh
-minimizer configurations through `ld.ganesh` to select another algorithm:
+`fit(config=None)` uses L-BFGS-B by default. Pass a point optimizer configuration
+from `ld.ganesh`, or use `ld.BoundedFitConfig` to certify a likelihood over a
+finite parameter box.
 
 | Configuration | Algorithm |
 | --- | --- |
@@ -104,12 +105,139 @@ minimizer configurations through `ld.ganesh` to select another algorithm:
 | `DifferentialEvolutionConfig` | Differential evolution |
 | `SimulatedAnnealingConfig` | Simulated annealing |
 | `PSOConfig` | Particle swarm optimization |
+| `ld.ganesh.ProjectedGradientConfig` | Projected gradient over declared parameter support |
+| `ld.ganesh.LevenbergMarquardtConfig` | Levenberg–Marquardt with analytic residual Jacobians |
+| `ld.BoundedFitConfig` | Certified global minimization over a finite box |
 
 Algorithm settings pass through, including custom line searches, simplex
 initialization, population sizes, and error estimation modes. `seed` controls
-randomized minimizers. Results retain the same `FitResult` interface.
+randomized minimizers. Levenberg–Marquardt returns a `LeastSquaresResult`.
+Certified fits return a `BoundedFitResult`. The other optimizers return a `FitResult`.
+`max_evaluations` caps likelihood calls during the run. Use `fit.stop_reason`
+and `fit.completed_steps` to inspect termination. Rank-deficient fits can
+still return fitted values, with unresolved directions in `raw`.
 
-Every ganesh Python terminator is accepted with its matching algorithm: Adam's
+Use `fit(config=ld.ganesh.ProjectedGradientConfig())` for projected gradient. For
+CMA-ES and differential evolution, `parallel=True` scores candidates concurrently
+through ganesh's batch interface. `fit_restarts(..., parallel=True)` runs
+independent L-BFGS-B fits with reproducible starts and returns them in restart
+order. Parallel restarts accept `ganesh.MaxSteps` for termination.
+
+### Fit Gaussian observations by least squares
+
+`fit(config=ld.ganesh.LevenbergMarquardtConfig())` fits a local CPU likelihood whose terms
+all supply residuals. Compatible terms include `GaussianNLL`, Gaussian constraints,
+and ridge penalties.
+For a measured value \(y_i\) with error \(\sigma_i\), the residual is
+\(r_i(\theta)=(f_i(\theta)-y_i)/\sigma_i\). The algorithm linearizes the
+residual vector using its Jacobian and solves a damped least-squares problem
+for the next parameter step. Ordinary squared loss reports
+\(\tfrac{1}{2}\sum_i r_i^2\), which has the same minimizer as the Gaussian
+likelihood's \(-2\ln\mathcal L=\sum_i r_i^2\). The solver reports the final
+residuals and Jacobian rank. Set `observation_weights` and `huber_delta` on
+`LevenbergMarquardtConfig` to change the residual loss. The config also accepts
+`initial_damping`, `gradient_tolerance`, `step_tolerance`, and `cost_tolerance`.
+Use `max_evaluations` or a `ganesh.MaxSteps` terminator to limit the run.
+
+The residual check names any incompatible term, including unbinned `NLL` and
+`ExtendedNLL` terms. The default `fit()` supports likelihoods that combine these
+terms with `GaussianNLL`.
+
+### Override bounds for a fit
+
+Pass a named box to `fit(bounds=...)`, `fit_restarts(bounds=...)`, or
+`bootstrap_fit(bounds=...)`. Each supplied interval is enforced for that run
+and must lie within the parameter's declared support. Omitted names keep their
+declared bounds. A singleton interval fixes that free coordinate during the
+fit. A supplied initial point must be inside the effective box. With no
+initial point, the fitter chooses a feasible start. Call-level bounds use
+external parameter coordinates and replace the optimizer's own bounds settings.
+
+### Certify a bounded global fit
+
+`fit(config=ld.BoundedFitConfig(...))` encloses the mathematical likelihood on a finite parameter box.
+Every free parameter needs finite bounds within its declared support. A named
+mapping can supply or tighten individual bounds while retaining the declared
+limits for the remaining parameters. Periodic coordinates use the closure
+of their canonical range.
+
+```python
+proof = likelihood.fit(
+    initial={"linear": 0.0},
+    bounds={"linear": (-0.5, 0.5)},
+    config=ld.BoundedFitConfig(absolute_tolerance=1e-3, taylor_bounds=True),
+    max_evaluations=20_000,
+)
+print(proof.minimum, proof.gap, proof.stop_reason)
+print(proof.parameters, proof.sample_objective, proof.sample_gap)
+```
+
+An optional initial point is verified with a singleton enclosure and can improve
+the initial upper bound. The search still covers the full box. Enable
+`taylor_bounds` to use interval gradients and, on narrower boxes, interval
+Hessians. The solver uses the bounds available on each box when a derivative
+enclosure is inconclusive. Taylor bounds are off by default.
+
+The global minimum interval and the objective interval at the best sampled
+point can differ. Both use outward-rounded interval evaluation, including the
+weighted observed-event sum and accepted-MC normalization. `gap` is the width
+of the global minimum interval. `sample_gap` bounds how far the sampled point's
+objective could be above that minimum. The search supports
+`NLL`, `ExtendedNLL`, `GaussianNLL`, Gaussian constraints, ridge, and lasso on
+local datasets. An inconclusive domain can leave the lower bound unbounded.
+A budget stop returns the gap established so far, and a sample is available
+once the search finds a finite singleton enclosure. In Rust, call
+`laddu::fit::minimize_bounded` or `minimize_bounded_with_options` for an initial
+point or Taylor bounds. You can also prepare the likelihood's interval evaluator
+with `Likelihood::prepare_bounds` for use with ganesh directly.
+
+The final result exposes `viable_boxes` in lower-bound order, including
+boxes retained on a budget stop. These are regions the proof has yet to
+exclude. Pass a box directly to a local fit to look for a better candidate.
+
+```python
+local_fits = [likelihood.fit(bounds=box) for box in proof.viable_boxes]
+```
+
+Resume from the original result to keep the search frontier and its lower
+bounds. You can supply a polished point as the new initial candidate. The
+first call of the resumed search verifies the point before using it to
+update the upper bound.
+
+```python
+best = min(local_fits, key=lambda fit: fit.objective)
+continued = likelihood.fit(
+    initial=best.named_parameters,
+    config=ld.BoundedFitConfig(resume=proof),
+    max_evaluations=50_000,
+)
+```
+
+Resume requires the same likelihood instance and the same search box. The
+evaluation budget is additional, and the reported counters are cumulative.
+The config inherits the previous tolerance and Taylor setting for any options
+you leave unspecified. The default bounds come from the original search box.
+
+If `fit(bounds=...)` is supplied, it takes precedence over the bounds in
+`BoundedFitConfig`. `ld.ganesh.CertifiedConfig` is the portable ganesh
+configuration for ordered boxes and downstream interval objectives.
+
+### Run the certified amplitude example
+
+Run this command from the laddu checkout with a Rust toolchain installed.
+
+```sh
+uv run python/examples/certified_amplitude_fit.py
+```
+
+The script declares its dependencies inline and builds laddu from this checkout.
+It generates its own pseudo-data, compares L-BFGS-B restarts with a certified
+bounded fit, and writes a mass spectrum, likelihood landscape, and JSON summary
+under `target/python-certified-amplitude-fit`.
+
+### Configure callbacks and parameter metadata
+
+For point fits, every ganesh Python terminator is accepted with its matching algorithm. These include Adam's
 EMA criterion, conjugate-gradient and trust-region gradient tolerances, all
 L-BFGS-B and Nelder-Mead criteria, all nine CMA-ES criteria, and simulated
 annealing's temperature criterion. `MaxSteps` works with every algorithm.
@@ -131,15 +259,17 @@ fit = likelihood.fit(
 )
 ```
 
-`ProgressObserver`, `DebugObserver`, and Python observers are accepted for all
-algorithms. Python observers receive `(step, status)`; Python terminators have
+Point optimizers that return `FitResult` accept `ProgressObserver`, `DebugObserver`,
+and Python observers when run serially.
+Certified fits stop by their evaluation budget and proof tolerance.
+Python observers receive `(step, status)` and Python terminators have
 the same arguments and return `True` to stop. Callback exceptions propagate
 to the caller. `status` is ganesh's immutable `StatusSnapshot`.
 
 By default, `laddu` installs likelihood parameter names, scaling, periodic
-transforms, and bounds in each configuration. For direct control of those
-fields, use `use_parameter_metadata=False`; the supplied ganesh configuration
-then passes through unchanged. Initial vectors still use the likelihood's
+transforms, and bounds in the ganesh point optimizer configurations listed
+above. Set `use_parameter_metadata=False` to use the supplied ganesh
+configuration directly. Initial vectors still use the likelihood's
 free-parameter order, and objective evaluations still enforce its parameter
 contract. For example:
 
@@ -158,15 +288,14 @@ and callback/metadata controls and forward them to every fit.
 
 ### Stochastic Adam and ensemble sampling
 
-`fit_stochastic` keeps Adam as its default and returns a ganesh
-`MinimizationSummary`, as before. It accepts `AdamEMATerminator`, `MaxSteps`,
-Python callbacks, and the same `default_callbacks` and
-`use_parameter_metadata` controls as `fit`:
+Set `batch_fraction` on `fit` to select stochastic Adam. Omitting `config`
+in this mode uses Adam's defaults. The fit accepts Adam's terminators and
+returns a `FitResult` with the full-data objective at the final parameters.
 
 ```python
-stochastic = likelihood.fit_stochastic(
+stochastic = likelihood.fit(
     config=ld.ganesh.AdamConfig(alpha=0.01),
-    fraction=0.5,
+    batch_fraction=0.5,
     seed=123,
     terminators=[ld.ganesh.MaxSteps(500)],
 )
@@ -175,7 +304,7 @@ stochastic = likelihood.fit_stochastic(
 Value and gradient requests share an event batch at each update. A gradient
 consumes the cached evaluation so a subsequent update can sample a new batch
 even when parameters do not move. Equal seeds reproduce the batch sequence;
-`fraction=1.0` uses full data.
+`batch_fraction=1.0` uses full data.
 
 `sample` accepts both `AIESInit`/`AIESConfig` and `ESSInit`/`ESSConfig`. The
 initialization type selects the sampler, and omitting the config selects that
@@ -195,11 +324,32 @@ chain = likelihood.sample(
 )
 ```
 
-Default sampling transforms use linear scaling, preserving the target density.
-When supplying nonlinear transforms through the expert path, account for the
-Jacobian required by the intended density. Rust callers can already use the
-complete ganesh API through `laddu::fit::ganesh` and the `FitProblem` and
-`StochasticFitProblem` adapters, including custom Rust algorithms and callbacks.
+Use `ld.ganesh.SamplingPlan(warmup=20, draws=100, stride=2)` in an AIES, ESS, or
+HMC configuration to control retained draws separately from warmup. Pass
+`parallel=True` to `sample` for parallel walker updates on local likelihoods.
+Parallel walker updates accept `ganesh.MaxSteps` for termination.
+
+A single initial point selects HMC. It uses the analytic likelihood gradient
+with a fixed leapfrog step size and number of steps. Pass `ld.ganesh.HMCConfig` to
+control the trajectory and retained draws.
+
+```python
+chain = likelihood.sample(
+    fit.values,
+    config=ld.ganesh.HMCConfig(
+        step_size=0.1, leapfrog_steps=10,
+        sampling_plan=ld.ganesh.SamplingPlan(warmup=20, draws=100),
+    ),
+    seed=123,
+)
+```
+
+AIES and ESS apply the sampling transform's log absolute Jacobian. For a
+custom transform, supply the target density in external coordinates and
+provide the transform's Jacobian determinant. The upgraded sampler can produce
+different seeded trajectories. Rust callers can use the ganesh algorithms and
+run controls through `laddu::fit::ganesh`, including custom callbacks and
+checkpointing.
 
 To change parameter definitions, make a new model and rebuild the likelihood:
 
