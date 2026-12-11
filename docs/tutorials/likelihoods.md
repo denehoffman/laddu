@@ -152,8 +152,8 @@ Ensemble samplers use $\ln\mathcal L=-Q/2$, so changing the objective convention
 does not sharpen the target density. `FitResult.covariance` uses
 $2[\nabla^2Q]^{-1}$ (or the corresponding pseudoinverse), and `standard_errors`
 are its diagonal square roots. This preserves the physical uncertainty scale.
-The dependency-specific `raw_ganesh_summary` retains ganesh's inverse-Hessian
-covariance, which is half the covariance in `FitResult` under this convention.
+`FitResult.raw` returns the ganesh summary, whose inverse-Hessian covariance
+is half the covariance in `FitResult` under this convention.
 Weighted data still require the analysis's intended uncertainty treatment.
 
 Custom Rust `LikelihoodTerm` implementations must supply their values and

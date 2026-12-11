@@ -25,8 +25,9 @@ use std::{
 
 use ganesh::error::GaneshError;
 use ganesh::traits::{
-    Bounds as GaneshBounds, CostFunction, Gradient, IdentityTransform, LogDensity,
-    PeriodicTransform, ScaleTransform, Transform,
+    BatchCandidate, BatchCostFunction, BatchScore, Bounds as GaneshBounds, CostFunction,
+    DifferentiableLogDensity, Gradient, IdentityTransform, LogDensity, PeriodicTransform,
+    ScaleTransform, Transform,
 };
 use ganesh::{LinearAlgebra, RealScalar, Vector};
 use ganesh::{NalgebraProvider, core::MinimizationSummary};
@@ -53,6 +54,9 @@ pub enum FitError {
     /// The certified minimizer failed while evaluating an enclosure.
     #[error(transparent)]
     CertifiedOptimizer(#[from] GaneshError<laddu_likelihood::LikelihoodBoundsError>),
+    /// The run used all permitted calls to the likelihood.
+    #[error("likelihood evaluation budget exhausted after {0} calls")]
+    EvaluationLimit(usize),
     /// A backend scalar could not be represented as an `f64`.
     #[error("ganesh scalar value cannot be represented as f64")]
     ScalarConversion,
@@ -2120,6 +2124,64 @@ where
     }
 }
 
+impl<O, T, B> DifferentiableLogDensity<T, B, (), FitError> for FitProblem<'_, O, T, B>
+where
+    O: Objective + ?Sized,
+    T: RealScalar,
+    B: LinearAlgebra<T>,
+{
+    fn log_density_with_gradient(&self, x: &Vector<T, B>, _: &()) -> FitResult<(T, Vector<T, B>)> {
+        let external = self.external(x)?;
+        if self
+            .objective
+            .parameter_layout()
+            .validate_free_values(&external)
+            .is_err()
+        {
+            return Ok((-T::infinity(), Vector::zeros(x.len())));
+        }
+        let evaluation = self.objective.value_gradient(&external)?;
+        Ok((
+            T::literal(-0.5 * evaluation.value()),
+            Vector::from_vec(
+                evaluation
+                    .gradient()
+                    .iter()
+                    .map(|&gradient| T::literal(-0.5 * gradient))
+                    .collect(),
+            ),
+        ))
+    }
+}
+
+impl<O, T, B> BatchCostFunction<T, B, (), FitError> for FitProblem<'_, O, T, B>
+where
+    O: Objective + ?Sized,
+    T: RealScalar,
+    B: LinearAlgebra<T>,
+{
+    fn evaluate_batch(
+        &self,
+        candidates: &[BatchCandidate<'_, T, B>],
+        args: &(),
+    ) -> FitResult<Vec<BatchScore<T>>> {
+        candidates
+            .iter()
+            .map(|candidate| {
+                let fx = match self.evaluate(candidate.x, args) {
+                    Ok(value) => value,
+                    Err(error) if error.is_objective_domain() => T::infinity(),
+                    Err(error) => return Err(error),
+                };
+                Ok(BatchScore {
+                    id: candidate.id,
+                    fx,
+                })
+            })
+            .collect()
+    }
+}
+
 fn append_transform<T, B, X>(
     current: Option<Box<dyn Transform<T, B>>>,
     next: X,
@@ -2615,6 +2677,84 @@ mod tests {
             (result.x.to_vec(), seeds)
         };
         assert_eq!(run(), run());
+    }
+
+    #[test]
+    fn fit_adapter_reports_extended_likelihood_curvature() {
+        #[derive(Debug)]
+        struct RateFit(ParamLayout);
+
+        impl Objective for RateFit {
+            fn parameter_layout(&self) -> &ParamLayout {
+                &self.0
+            }
+
+            fn value(&self, parameters: &[f64]) -> LikelihoodResult<f64> {
+                let rate: f64 = parameters.iter().sum();
+                Ok(2.0 * (rate - 4.0 * rate.ln()))
+            }
+
+            fn value_gradient(&self, parameters: &[f64]) -> LikelihoodResult<LikelihoodEvaluation> {
+                let rate: f64 = parameters.iter().sum();
+                let gradient = vec![2.0 * (1.0 - 4.0 / rate); parameters.len()];
+                Ok(LikelihoodEvaluation::new(self.value(parameters)?, gradient))
+            }
+        }
+
+        for names in [&["rate"][..], &["left", "right"][..]] {
+            let layout = ParamLayout::new(names.iter().map(|&name| {
+                Parameter::free(name)
+                    .with_initial(1.0)
+                    .with_bounds(Some(0.1), None)
+            }))
+            .unwrap();
+            let objective = RateFit(layout);
+            let problem = FitProblem::<_, f64>::new(&objective);
+            let summary = LBFGSB::<f64>::default()
+                .process_with_default_callbacks(
+                    &problem,
+                    &(),
+                    vec![1.0; names.len()],
+                    LBFGSBConfig::default()
+                        .with_bounds(vec![(0.1, f64::INFINITY); names.len()])
+                        .unwrap(),
+                )
+                .unwrap();
+            let names = names
+                .iter()
+                .map(|name| (*name).to_owned())
+                .collect::<Vec<_>>();
+            let fit = MinimizationResult::from_objective(summary, &objective, &names).unwrap();
+            let raw = fit.raw_ganesh_summary();
+            assert!(fit.converged(), "{}", fit.terminal_message());
+            assert!((fit.values().iter().sum::<f64>() - 4.0).abs() < 1e-5);
+            assert_eq!(raw.uncertainty.rank(), Some(1));
+            if names.len() == 1 {
+                assert!((raw.covariance().unwrap().get(0, 0) - 2.0).abs() < 1e-4);
+                assert!((fit.covariance().unwrap()[0][0] - 4.0).abs() < 1e-4);
+                assert!((fit.standard_errors().unwrap()[0] - 2.0).abs() < 1e-5);
+            } else {
+                assert!(fit.covariance().is_none());
+                assert!(fit.standard_errors().is_none());
+                let ganesh::core::Uncertainty::RankDeficient {
+                    unresolved_directions,
+                    ..
+                } = &raw.uncertainty
+                else {
+                    panic!("expected a rank-deficient fit")
+                };
+                assert_eq!(unresolved_directions.len(), 1);
+                let null = &unresolved_directions[0];
+                assert!((null.get(0) + null.get(1)).abs() < 1e-8);
+            }
+            println!(
+                "{names:?}: values={:?}, rank={:?}, covariance={:?}, errors={:?}",
+                fit.values(),
+                raw.uncertainty.rank(),
+                fit.covariance(),
+                fit.standard_errors()
+            );
+        }
     }
 
     #[test]

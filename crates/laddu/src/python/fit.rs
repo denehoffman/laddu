@@ -6,11 +6,15 @@ use std::{
     },
 };
 
+mod bounded;
+pub use bounded::{PyBoundedFitConfig, PyBoundedFitResult};
+pub use solvers::PyLeastSquaresResult;
+
 use laddu_fit::{
     AnalysisSnapshot, BoundFitState, FitArtifact, FitEnsembleArtifact, FitError, FitOutcome,
     FitProblem, InformationCriteria, MinimizationResult,
     ganesh::{
-        NalgebraProvider, Vector,
+        Bounds, NalgebraProvider, Vector,
         algorithms::{
             gradient::{
                 Adam, AdamConfig, AdamEMATerminator, ConjugateGradient,
@@ -26,10 +30,14 @@ use laddu_fit::{
                 NelderMeadFTerminator, NelderMeadXTerminator, SimulatedAnnealing,
                 SimulatedAnnealingTerminator,
             },
-            mcmc::{AIES, AIESConfig, AutocorrelationTerminator, ESS, ESSConfig, EnsembleStatus},
+            mcmc::{
+                AIES, AIESConfig, AutocorrelationTerminator, ESS, ESSConfig, EnsembleStatus, HMC,
+                ParallelEnsemble,
+            },
             particles::PSO,
         },
-        core::{Callbacks, DebugObserver, MaxSteps, ProgressObserver},
+        core::{Callbacks, DebugObserver, EvaluationBudget, MaxSteps, ProgressObserver},
+        error::GaneshError,
         python::{
             PyAIESConfig, PyAIESInit, PyAdamConfig, PyAdamEMATerminator,
             PyAutocorrelationTerminator, PyCMAESConditionCovTerminator, PyCMAESConfig,
@@ -37,14 +45,18 @@ use laddu_fit::{
             PyCMAESNoEffectCoordTerminator, PyCMAESSigmaTerminator, PyCMAESStagnationTerminator,
             PyCMAESTolFunTerminator, PyCMAESTolXTerminator, PyCMAESTolXUpTerminator,
             PyConjugateGradientConfig, PyConjugateGradientGTerminator, PyDebugObserver,
-            PyDifferentialEvolutionConfig, PyESSConfig, PyESSInit, PyLBFGSBConfig,
-            PyLBFGSBFTerminator, PyLBFGSBGTerminator, PyLBFGSBInfNormGTerminator, PyMCMCSummary,
-            PyMaxSteps, PyMinimizationSummary, PyNelderMeadConfig, PyNelderMeadFTerminator,
-            PyNelderMeadXTerminator, PyPSOConfig, PyProgressObserver, PySimulatedAnnealingConfig,
+            PyDifferentialEvolutionConfig, PyESSConfig, PyESSInit, PyHMCConfig, PyLBFGSBConfig,
+            PyLBFGSBFTerminator, PyLBFGSBGTerminator, PyLBFGSBInfNormGTerminator,
+            PyLevenbergMarquardtConfig, PyMCMCSummary, PyMaxSteps, PyMinimizationSummary,
+            PyNelderMeadConfig, PyNelderMeadFTerminator, PyNelderMeadXTerminator, PyPSOConfig,
+            PyProgressObserver, PyProjectedGradientConfig, PySimulatedAnnealingConfig,
             PySimulatedAnnealingTerminator, PyTrustRegionConfig, PyTrustRegionGTerminator,
             PyVectorInit, PythonCallbackBundle, process_with_python_callbacks,
         },
-        traits::{Algorithm, CostFunction, Gradient, LogDensity, SupportsParameterNames},
+        traits::{
+            Algorithm, CostFunction, DifferentiableLogDensity, Gradient, LogDensity,
+            SupportsParameterNames, Transform,
+        },
     },
 };
 use laddu_likelihood::{
@@ -52,9 +64,10 @@ use laddu_likelihood::{
 };
 use numpy::{PyArray1, PyArray2};
 use pyo3::{
+    IntoPyObjectExt,
     exceptions::{PyOverflowError, PyTypeError, PyValueError},
     prelude::*,
-    types::{PyAny, PyDict, PyInt},
+    types::{PyAny, PyDict, PyInt, PyMapping},
 };
 
 use super::{
@@ -64,6 +77,7 @@ use super::{
         BootstrapFitError as PyBootstrapFitError, FitDomainError, ReplicaDidNotConverge, to_py_err,
         to_py_fit_err,
     },
+    interval::parameter_box,
     likelihood::{PyLikelihood, free_values},
 };
 
@@ -267,6 +281,18 @@ impl PyFitResult {
         self.inner.terminal_message()
     }
     #[getter]
+    fn stop_reason(&self) -> Option<&'static str> {
+        self.inner
+            .raw_ganesh_summary()
+            .message
+            .stop_reason()
+            .map(|reason| reason.as_str())
+    }
+    #[getter]
+    fn completed_steps(&self) -> Option<usize> {
+        self.inner.raw_ganesh_summary().message.completed_steps()
+    }
+    #[getter]
     fn covariance<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyArray2<f64>>>> {
         Ok(self
             .inner
@@ -292,7 +318,7 @@ impl PyFitResult {
     #[getter]
     /// Unchanged ganesh result, whose inverse-Hessian covariance is half the
     /// physical covariance reported by this FitResult for ``-2 ln L``.
-    fn raw_ganesh_summary(&self) -> PyMinimizationSummary {
+    fn raw(&self) -> PyMinimizationSummary {
         self.inner.raw_ganesh_summary().clone().into()
     }
     fn artifact(&self) -> PyResult<PyFitArtifact> {
@@ -690,11 +716,15 @@ impl PyBoundFitState {
 #[derive(Clone)]
 struct OwnedProblem {
     objective: Arc<Likelihood>,
+    budget: Option<Arc<EvaluationBudget>>,
 }
 
 impl OwnedProblem {
-    fn new(objective: Arc<Likelihood>) -> Self {
-        Self { objective }
+    fn new(objective: Arc<Likelihood>, max_evaluations: Option<usize>) -> Self {
+        Self {
+            objective,
+            budget: max_evaluations.map(EvaluationBudget::new).map(Arc::new),
+        }
     }
     fn metadata(&self) -> FitProblem<'_, Likelihood, f64> {
         FitProblem::new(&self.objective)
@@ -702,34 +732,59 @@ impl OwnedProblem {
     fn external(x: &Vector) -> Vec<f64> {
         (0..x.len()).map(|index| x.get(index)).collect()
     }
+
+    fn evaluate_counted<T>(
+        &self,
+        evaluate: impl FnOnce() -> Result<T, FitError>,
+    ) -> Result<T, FitError> {
+        match &self.budget {
+            Some(budget) => budget.evaluate(evaluate).map_err(|error| match error {
+                GaneshError::Evaluation(error) => error,
+                GaneshError::EvaluationLimit { limit } => FitError::EvaluationLimit(limit),
+                _ => unreachable!("the evaluation gate only returns callback and budget errors"),
+            }),
+            None => evaluate(),
+        }
+    }
 }
 
 impl CostFunction<f64, NalgebraProvider, (), FitError> for OwnedProblem {
     fn evaluate(&self, x: &Vector, _: &()) -> Result<f64, FitError> {
-        Ok(self.objective.value(&Self::external(x))?)
+        self.evaluate_counted(|| Ok(self.objective.value(&Self::external(x))?))
     }
 
     fn is_recoverable_trial_error(&self, error: &FitError) -> bool {
         error.is_objective_domain()
     }
+
+    fn exhausted_evaluation_limit(&self, error: &FitError) -> Option<usize> {
+        match error {
+            FitError::EvaluationLimit(limit) => Some(*limit),
+            _ => None,
+        }
+    }
 }
 
 impl Gradient<f64, NalgebraProvider, (), FitError> for OwnedProblem {
     fn gradient(&self, x: &Vector, _: &()) -> Result<Vector, FitError> {
-        Ok(Vector::from_vec(
-            self.objective
-                .value_gradient(&Self::external(x))?
-                .gradient()
-                .to_vec(),
-        ))
+        self.evaluate_counted(|| {
+            Ok(Vector::from_vec(
+                self.objective
+                    .value_gradient(&Self::external(x))?
+                    .gradient()
+                    .to_vec(),
+            ))
+        })
     }
 
     fn evaluate_with_gradient(&self, x: &Vector, _: &()) -> Result<(f64, Vector), FitError> {
-        let evaluation = self.objective.value_gradient(&Self::external(x))?;
-        Ok((
-            evaluation.value(),
-            Vector::from_vec(evaluation.gradient().to_vec()),
-        ))
+        self.evaluate_counted(|| {
+            let evaluation = self.objective.value_gradient(&Self::external(x))?;
+            Ok((
+                evaluation.value(),
+                Vector::from_vec(evaluation.gradient().to_vec()),
+            ))
+        })
     }
 }
 
@@ -744,12 +799,26 @@ impl LogDensity<f64, NalgebraProvider, (), FitError> for OwnedProblem {
         {
             return Ok(f64::NEG_INFINITY);
         }
-        Ok(-0.5 * self.objective.value(&external)?)
+        self.evaluate_counted(|| Ok(-0.5 * self.objective.value(&external)?))
+    }
+
+    fn exhausted_log_density_limit(&self, error: &FitError) -> Option<usize> {
+        self.exhausted_evaluation_limit(error)
+    }
+}
+
+impl DifferentiableLogDensity<f64, NalgebraProvider, (), FitError> for OwnedProblem {
+    fn log_density_with_gradient(&self, x: &Vector, args: &()) -> Result<(f64, Vector), FitError> {
+        self.evaluate_counted(|| self.metadata().log_density_with_gradient(x, args))
+    }
+
+    fn exhausted_log_density_limit(&self, error: &FitError) -> Option<usize> {
+        self.exhausted_evaluation_limit(error)
     }
 }
 
 struct OwnedStochasticProblem {
-    objective: Arc<Likelihood>,
+    problem: OwnedProblem,
     fraction: f64,
     next_seed: AtomicU64,
     cache: parking_lot::Mutex<Option<(Vec<f64>, LikelihoodEvaluation)>>,
@@ -768,10 +837,13 @@ impl OwnedStochasticProblem {
             }
             return Ok(evaluation);
         }
-        let seed = self.next_seed.fetch_add(1, Ordering::Relaxed);
-        let evaluation = self
-            .objective
-            .stochastic_value_gradient(&values, self.fraction, seed)?;
+        let evaluation = self.problem.evaluate_counted(|| {
+            let seed = self.next_seed.fetch_add(1, Ordering::Relaxed);
+            Ok(self
+                .problem
+                .objective
+                .stochastic_value_gradient(&values, self.fraction, seed)?)
+        })?;
         *cache = if consume {
             None
         } else {
@@ -784,6 +856,10 @@ impl OwnedStochasticProblem {
 impl CostFunction<f64, NalgebraProvider, (), FitError> for OwnedStochasticProblem {
     fn evaluate(&self, x: &Vector, _: &()) -> Result<f64, FitError> {
         Ok(self.evaluation(x, false)?.value())
+    }
+
+    fn exhausted_evaluation_limit(&self, error: &FitError) -> Option<usize> {
+        self.problem.exhausted_evaluation_limit(error)
     }
 }
 
@@ -829,7 +905,7 @@ macro_rules! algorithm_callbacks {
         } else {
             Callbacks::empty()
         };
-        let mut bundle = callback_bundle::<$algorithm, _, $status, _>(
+        let mut bundle = callback_bundle::<$algorithm, _, $status, _, _>(
             $py, callbacks, Vec::new(), $observers
         )?;
         for terminator in $terminators {
@@ -891,16 +967,19 @@ macro_rules! algorithm_callbacks {
     };
 }
 
-fn common_terminator<A, P, S, C>(
+mod solvers;
+
+fn common_terminator<A, P, S, E, C>(
     py: Python<'_>,
-    mut bundle: PythonCallbackBundle<A, P, S, (), FitError, C>,
+    mut bundle: PythonCallbackBundle<A, P, S, (), E, C>,
     terminator: Py<PyAny>,
-) -> PyResult<PythonCallbackBundle<A, P, S, (), FitError, C>>
+) -> PyResult<PythonCallbackBundle<A, P, S, (), E, C>>
 where
-    A: Algorithm<P, S, (), FitError, Config = C> + 'static,
+    A: Algorithm<P, S, (), E, Config = C> + 'static,
     P: 'static,
     S: laddu_fit::ganesh::traits::Status + 'static,
     C: 'static,
+    E: 'static,
 {
     if let Ok(value) = terminator.bind(py).extract::<PyRef<'_, PyMaxSteps>>() {
         bundle = bundle.with_terminator(MaxSteps::from(*value));
@@ -914,20 +993,21 @@ where
     Ok(bundle)
 }
 
-fn callback_bundle<A, P, S, C>(
+fn callback_bundle<A, P, S, E, C>(
     py: Python<'_>,
-    callbacks: Callbacks<A, P, S, (), FitError, C>,
+    callbacks: Callbacks<A, P, S, (), E, C>,
     terminators: Vec<Py<PyAny>>,
     observers: Vec<Py<PyAny>>,
-) -> PyResult<PythonCallbackBundle<A, P, S, (), FitError, C>>
+) -> PyResult<PythonCallbackBundle<A, P, S, (), E, C>>
 where
-    A: Algorithm<P, S, (), FitError, Config = C> + 'static,
+    A: Algorithm<P, S, (), E, Config = C> + 'static,
     P: 'static,
     S: laddu_fit::ganesh::traits::Status
         + laddu_fit::ganesh::traits::ProgressStatus
         + std::fmt::Debug
         + 'static,
     C: 'static,
+    E: 'static,
 {
     let mut bundle = PythonCallbackBundle::new(callbacks);
     for terminator in terminators {
@@ -1043,64 +1123,649 @@ impl PyLikelihood {
         initial: "Sequence[float] | numpy.typing.NDArray[numpy.float32 | numpy.float64] | dict[str, float] | None" = None,
         *,
         config: "object | None" = None,
+        bounds: "Mapping[str, tuple[float, float]] | None" = None,
         terminators: "Sequence[object]" = Vec::new(),
         observers: "Sequence[object]" = Vec::new(),
         seed=0,
         default_callbacks=true,
-        use_parameter_metadata=true
-    ))]
-    /// Minimize this likelihood with any ganesh minimizer.
+        use_parameter_metadata=true,
+        max_evaluations=None,
+        parallel=false,
+        batch_fraction=None
+    ) -> "FitResult | BoundedFitResult | LeastSquaresResult")]
+    /// Fit this likelihood using the supplied optimizer configuration.
     ///
-    /// Parameters
-    /// ----------
-    /// initial : sequence, numpy.ndarray, or dict[str, float], optional
-    ///     Initial free-parameter values. A mapping may specify only the names
-    ///     to override; remaining parameters use their defaults.
-    /// config : object, optional
-    ///     Any ganesh minimizer configuration: Adam, ConjugateGradient,
-    ///     LBFGSB, TrustRegion, NelderMead, CMAES, DifferentialEvolution,
-    ///     SimulatedAnnealing, or PSO. ``None`` uses L-BFGS-B with analytic
-    ///     gradients and the bounds declared by model parameters.
-    /// terminators : sequence, optional
-    ///     ganesh termination callbacks, such as ``ganesh.MaxSteps``.
-    /// observers : sequence, optional
-    ///     ganesh observers or Python callables invoked during minimization.
-    /// seed : int, default=0
-    ///     Seed for randomized minimizers.
-    /// default_callbacks : bool, default=True
-    ///     Include ganesh's default termination criteria. Set False to use
-    ///     only the supplied callbacks; provide a stopping condition.
-    /// use_parameter_metadata : bool, default=True
-    ///     Install names, transforms, and native bounds from the likelihood.
-    ///     Set False to pass these configuration fields through unchanged.
-    ///     Algorithm settings, including line searches, are always preserved.
-    ///
-    /// Returns
-    /// -------
-    /// FitResult
-    ///     Stable parameters, objective, terminal outcome, inference metadata,
-    ///     and explicit access to the complete Ganesh summary.
-    ///
-    /// Raises
-    /// ------
-    /// TypeError
-    ///     If the configuration, initial values, or callbacks are unsupported.
-    /// LadduError
-    ///     If parameter transformation or likelihood evaluation fails.
+    /// The default is L-BFGS-B. Pass BoundedFitConfig for certified global
+    /// fitting, ganesh.ProjectedGradientConfig for projected gradient, or
+    /// ganesh.LevenbergMarquardtConfig when every term supplies residuals. An
+    /// Adam fit with batch_fraction draws a fresh event batch per update.
+    /// parallel=True uses batched CMA-ES or differential evolution.
+    /// Set bounds by free parameter name to override the fit box for this call.
+    /// Omitted names keep their declared support. A certified fit searches its
+    /// full box and can verify an initial candidate point. Use
+    /// BoundedFitConfig(resume=...) to continue with an additional budget.
     #[allow(clippy::too_many_arguments)]
     fn fit(
         &self,
         py: Python<'_>,
         initial: Option<&Bound<'_, PyAny>>,
         config: Option<&Bound<'_, PyAny>>,
+        bounds: Option<&Bound<'_, PyAny>>,
         terminators: Vec<Py<PyAny>>,
         observers: Vec<Py<PyAny>>,
         seed: u64,
         default_callbacks: bool,
         use_parameter_metadata: bool,
-    ) -> PyResult<PyFitResult> {
+        max_evaluations: Option<usize>,
+        parallel: bool,
+        batch_fraction: Option<f64>,
+    ) -> PyResult<Py<PyAny>> {
+        if let Some(config) =
+            config.and_then(|config| config.extract::<PyRef<'_, PyBoundedFitConfig>>().ok())
+        {
+            if parallel || batch_fraction.is_some() {
+                return Err(PyTypeError::new_err(
+                    "certified fitting does not accept parallel or batch_fraction",
+                ));
+            }
+            if !terminators.is_empty() || !observers.is_empty() {
+                return Err(PyTypeError::new_err(
+                    "certified fitting uses max_evaluations instead of terminators and observers",
+                ));
+            }
+            if !use_parameter_metadata {
+                return Err(PyTypeError::new_err(
+                    "certified fitting uses declared parameter support",
+                ));
+            }
+            if let Some(bounds) = bounds {
+                bounds.cast::<PyMapping>()?;
+            }
+            let initial = initial
+                .map(|point| initial_vector(&self.inner, Some(point)))
+                .transpose()?
+                .map(|point| point.to_vec());
+            return self
+                .run_bounded_fit(
+                    py,
+                    &config,
+                    initial.as_deref(),
+                    bounds,
+                    max_evaluations.unwrap_or(10_000),
+                )?
+                .into_py_any(py);
+        }
+        let bounds = fit_box(&self.inner, bounds, use_parameter_metadata)?;
+        let explicit = initial.is_some();
         let initial = initial_vector(&self.inner, initial)?;
-        let problem = OwnedProblem::new(Arc::clone(&self.inner));
+        let initial = match &bounds {
+            Some(bounds) => bounds.initialize(initial, explicit)?,
+            None => initial,
+        };
+        let options = RunOptions {
+            bounds,
+            terminators,
+            observers,
+            seed,
+            default_callbacks,
+            use_parameter_metadata,
+            max_evaluations,
+        };
+        if let Some(config) = config.and_then(|config| {
+            config
+                .extract::<PyRef<'_, PyLevenbergMarquardtConfig>>()
+                .ok()
+        }) {
+            if parallel || batch_fraction.is_some() {
+                return Err(PyTypeError::new_err(
+                    "Levenberg–Marquardt does not support parallel fitting or batch_fraction",
+                ));
+            }
+            return self
+                .run_least_squares_fit(py, initial, &config, options)?
+                .into_py_any(py);
+        }
+        self.fit_local(py, initial, config, options, parallel, batch_fraction)?
+            .into_py_any(py)
+    }
+
+    #[pyo3(signature = (
+        restarts,
+        initial: "Sequence[float] | numpy.typing.NDArray[numpy.float32 | numpy.float64] | dict[str, float] | None" = None,
+        *,
+        config: "object | None" = None,
+        bounds: "Mapping[str, tuple[float, float]] | None" = None,
+        seed=0,
+        terminators: "Sequence[object]" = Vec::new(),
+        observers: "Sequence[object]" = Vec::new(),
+        default_callbacks=true,
+        use_parameter_metadata=true,
+        parallel=false
+    ))]
+    /// Run independent fits with reproducible starts and return them in restart order.
+    ///
+    /// The first restart uses initial when supplied. Parallel restarts use
+    /// L-BFGS-B and accept ganesh.MaxSteps terminators.
+    #[allow(clippy::too_many_arguments)]
+    fn fit_restarts(
+        &self,
+        py: Python<'_>,
+        restarts: usize,
+        initial: Option<&Bound<'_, PyAny>>,
+        config: Option<&Bound<'_, PyAny>>,
+        bounds: Option<&Bound<'_, PyAny>>,
+        seed: u64,
+        terminators: Vec<Py<PyAny>>,
+        observers: Vec<Py<PyAny>>,
+        default_callbacks: bool,
+        use_parameter_metadata: bool,
+        parallel: bool,
+    ) -> PyResult<Vec<PyFitResult>> {
+        if restarts == 0 {
+            return Err(PyValueError::new_err("restarts must be positive"));
+        }
+        let bounds = fit_box(&self.inner, bounds, use_parameter_metadata)?;
+        let initial = initial
+            .map(|initial| {
+                let initial = initial_vector(&self.inner, Some(initial))?;
+                match &bounds {
+                    Some(bounds) => bounds.initialize(initial, true),
+                    None => Ok(initial),
+                }
+            })
+            .transpose()?;
+        if parallel {
+            return self.run_parallel_restarts(
+                py,
+                restarts,
+                initial,
+                config,
+                RunOptions {
+                    bounds: bounds.clone(),
+                    terminators,
+                    observers,
+                    seed,
+                    default_callbacks,
+                    use_parameter_metadata,
+                    max_evaluations: None,
+                },
+            );
+        }
+        (0..restarts)
+            .map(|index| {
+                self.fit_local(
+                    py,
+                    self.restart_initial(index, initial.as_ref(), seed, bounds.as_ref()),
+                    config,
+                    RunOptions {
+                        bounds: bounds.clone(),
+                        terminators: terminators
+                            .iter()
+                            .map(|callback| callback.clone_ref(py))
+                            .collect(),
+                        observers: observers
+                            .iter()
+                            .map(|callback| callback.clone_ref(py))
+                            .collect(),
+                        seed,
+                        default_callbacks,
+                        use_parameter_metadata,
+                        max_evaluations: None,
+                    },
+                    false,
+                    None,
+                )
+            })
+            .collect()
+    }
+
+    #[pyo3(signature = (
+        samples,
+        initial: "Sequence[float] | numpy.typing.NDArray[numpy.float32 | numpy.float64] | dict[str, float] | None" = None,
+        *,
+        config: "object | None" = None,
+        bounds: "Mapping[str, tuple[float, float]] | None" = None,
+        seed=0,
+        terminators: "Sequence[object]" = Vec::new(),
+        observers: "Sequence[object]" = Vec::new(),
+        default_callbacks=true,
+        use_parameter_metadata=true,
+        return_fits=false,
+        partial=false
+    ))]
+    /// Poisson-bootstrap observed datasets, refit each replica, and retain the
+    /// paired likelihood and parameter draws for cross-section propagation.
+    /// Configurations, observers, and the default_callbacks and
+    /// use_parameter_metadata controls are forwarded to each ``fit``.
+    /// With ``return_fits=True``, return ``(ensemble, fit_results)`` in replica order.
+    /// With ``partial=True``, return a BootstrapFitResult with successful and failed
+    /// records. Domain errors and nonconvergence are retained per replica.
+    #[allow(clippy::too_many_arguments)]
+    fn bootstrap_fit(
+        &self,
+        py: Python<'_>,
+        samples: usize,
+        initial: Option<&Bound<'_, PyAny>>,
+        config: Option<&Bound<'_, PyAny>>,
+        bounds: Option<&Bound<'_, PyAny>>,
+        seed: u64,
+        terminators: Vec<Py<PyAny>>,
+        observers: Vec<Py<PyAny>>,
+        default_callbacks: bool,
+        use_parameter_metadata: bool,
+        return_fits: bool,
+        partial: bool,
+    ) -> PyResult<Py<PyAny>> {
+        let bounds = fit_box(&self.inner, bounds, use_parameter_metadata)?;
+        let initial_vector = initial_vector(&self.inner, initial)?;
+        let initial = match &bounds {
+            Some(bounds) => bounds.initialize(initial_vector, initial.is_some())?,
+            None => initial_vector,
+        };
+        let mut fits = Vec::new();
+        let fit = |replica: &Arc<Likelihood>, index: usize| {
+            let replica_python = PyLikelihood {
+                inner: Arc::clone(replica),
+            };
+            let callbacks = terminators
+                .iter()
+                .map(|callback| callback.clone_ref(py))
+                .collect();
+            let summary = replica_python.fit_local(
+                py,
+                initial.clone(),
+                config,
+                RunOptions {
+                    bounds: bounds.clone(),
+                    terminators: callbacks,
+                    observers: observers.iter().map(|o| o.clone_ref(py)).collect(),
+                    seed,
+                    default_callbacks,
+                    use_parameter_metadata,
+                    max_evaluations: None,
+                },
+                false,
+                None,
+            )?;
+            if partial && summary.inner.outcome() != FitOutcome::Converged {
+                return Err(ReplicaDidNotConverge::new_err(
+                    summary.inner.terminal_message().to_owned(),
+                ));
+            }
+            let values = summary.inner.values().to_vec();
+            if partial || return_fits {
+                fits.push((index, seed.wrapping_add(index as u64), summary));
+            }
+            Ok(values)
+        };
+        if partial {
+            let outcome = Ensemble::bootstrap_fit_partial(
+                &self.inner,
+                samples,
+                seed,
+                fit,
+                |error: &PyErr| {
+                    error.is_instance_of::<FitDomainError>(py)
+                        || error.is_instance_of::<ReplicaDidNotConverge>(py)
+                },
+            )
+            .map_err(|error| bootstrap_error(py, error))?;
+            let result = PyBootstrapFitResult {
+                ensemble: outcome.ensemble.map(|inner| PyEnsemble { inner }),
+                successes: fits,
+                failures: outcome
+                    .failures
+                    .into_iter()
+                    .map(|failure| (failure.index, failure.seed, failure.source))
+                    .collect(),
+            };
+            return Ok(result.into_pyobject(py)?.into_any().unbind());
+        }
+        let inner = Ensemble::bootstrap_fit(&self.inner, samples, seed, fit)
+            .map_err(|error| bootstrap_error(py, error))?;
+        let ensemble = PyEnsemble { inner };
+        if return_fits {
+            let fits: Vec<_> = fits.into_iter().map(|(_, _, fit)| fit).collect();
+            Ok((ensemble, fits).into_pyobject(py)?.into_any().unbind())
+        } else {
+            Ok(ensemble.into_pyobject(py)?.into_any().unbind())
+        }
+    }
+
+    #[pyo3(signature = (
+        init=None,
+        *,
+        config: "object | None" = None,
+        seed=0,
+        terminators: "Sequence[object]" = Vec::new(),
+        observers: "Sequence[object]" = Vec::new(),
+        default_callbacks=true,
+        use_parameter_metadata=true,
+        max_evaluations=None,
+        parallel=false
+    ))]
+    /// Sample this likelihood using the initialization and configuration types.
+    ///
+    /// AIESInit and ESSInit select their respective ensemble methods, with
+    /// optional matching configs. A single initial point selects fixed-time
+    /// HMC. With neither an initial point nor ensemble config, HMC uses the
+    /// likelihood's default parameters. Parallel walker updates are available
+    /// for AIES and ESS and accept ganesh.MaxSteps terminators.
+    #[allow(clippy::too_many_arguments)]
+    fn sample(
+        &self,
+        py: Python<'_>,
+        init: Option<&Bound<'_, PyAny>>,
+        config: Option<&Bound<'_, PyAny>>,
+        seed: u64,
+        terminators: Vec<Py<PyAny>>,
+        observers: Vec<Py<PyAny>>,
+        default_callbacks: bool,
+        use_parameter_metadata: bool,
+        max_evaluations: Option<usize>,
+        parallel: bool,
+    ) -> PyResult<PyMCMCSummary> {
+        let problem = OwnedProblem::new(Arc::clone(&self.inner), max_evaluations);
+        let metadata = problem.metadata();
+        let options = RunOptions {
+            bounds: None,
+            terminators,
+            observers,
+            seed,
+            default_callbacks,
+            use_parameter_metadata,
+            max_evaluations,
+        };
+        macro_rules! run_sampler {
+            ($algorithm:ident, $init:ident, $pyconfig:ident, $config:ident) => {{
+                let init = $init.to_rust().map_err(to_py_err)?;
+                let config = match config {
+                    Some(config) => config
+                        .extract::<PyRef<'_, $pyconfig>>()
+                        .map_err(|_| {
+                            PyTypeError::new_err(concat!(
+                                stringify!($config),
+                                " is required for this ensemble initialization"
+                            ))
+                        })?
+                        .to_rust()
+                        .map_err(to_py_err)?,
+                    None => $config::default(),
+                };
+                let config = if use_parameter_metadata {
+                    config
+                        .with_parameter_names(metadata.parameter_names())
+                        .with_transform(metadata.sampler_transform().map_err(to_py_err)?)
+                } else {
+                    config
+                };
+                if parallel {
+                    let limits = solvers::parallel_step_limits(py, &options)?;
+                    let pool = self.parallel_pool()?;
+                    let summary = py
+                        .detach(|| {
+                            let mut sampler =
+                                ParallelEnsemble::new($algorithm::new(Some(seed)), &pool);
+                            let mut callbacks = if default_callbacks {
+                                ParallelEnsemble::<$algorithm>::default_callbacks()
+                            } else {
+                                Callbacks::empty()
+                            };
+                            for limit in limits {
+                                callbacks = callbacks.with_terminator(limit);
+                            }
+                            sampler.process(&problem, &(), init, config, callbacks)
+                        })
+                        .map_err(to_py_err)?;
+                    return Ok(summary.into());
+                }
+                let callbacks = algorithm_callbacks!(
+                    $algorithm,
+                    py,
+                    default_callbacks,
+                    options.terminators,
+                    options.observers
+                )?;
+                let summary = process_with_python_callbacks(
+                    &mut $algorithm::new(Some(seed)),
+                    &problem,
+                    &(),
+                    init,
+                    config,
+                    callbacks,
+                    to_py_err,
+                )?;
+                return Ok(summary.into());
+            }};
+        }
+        if let Some(init) = init {
+            if let Ok(ensemble) = init.extract::<PyRef<'_, PyESSInit>>() {
+                run_sampler!(ESS, ensemble, PyESSConfig, ESSConfig);
+            }
+            if let Ok(ensemble) = init.extract::<PyRef<'_, PyAIESInit>>() {
+                run_sampler!(AIES, ensemble, PyAIESConfig, AIESConfig);
+            }
+        }
+        if parallel {
+            return Err(PyTypeError::new_err(
+                "parallel sampling requires AIESInit or ESSInit",
+            ));
+        }
+        let config = match config {
+            Some(config) => config.extract::<PyRef<'_, PyHMCConfig>>().map_err(|_| {
+                PyTypeError::new_err("a single initial point requires HMCConfig or config=None; ensemble configs require AIESInit or ESSInit")
+            })?.to_rust(),
+            None => PyHMCConfig::default().to_rust(),
+        }.map_err(to_py_err)?;
+        let config = if use_parameter_metadata {
+            config.with_parameter_names(metadata.parameter_names())
+        } else {
+            config
+        };
+        let initial = initial_vector(&self.inner, init)?;
+        let callbacks = algorithm_callbacks!(@typed HMC, EnsembleStatus, py, default_callbacks,
+            options.terminators, options.observers;)?;
+        let summary = process_with_python_callbacks(
+            &mut HMC::new(Some(seed)),
+            &problem,
+            &(),
+            initial,
+            config,
+            callbacks,
+            to_py_fit_err,
+        )?;
+        Ok(summary.into())
+    }
+}
+
+// The fit box is in the likelihood's external free-parameter order.
+#[derive(Clone)]
+struct FitBox(Vec<(f64, f64)>);
+
+impl FitBox {
+    fn from_python(likelihood: &Likelihood, bounds: &Bound<'_, PyAny>) -> PyResult<Self> {
+        bounds.cast::<PyMapping>()?;
+        use laddu_fit::ganesh::algorithms::global::IntervalOps;
+        let layout = likelihood.params();
+        let bounds = parameter_box(layout, Some(bounds))?;
+        bounds
+            .into_iter()
+            .zip(layout.free_parameters())
+            .map(|(axis, parameter)| {
+                let (lo, mut hi) = (axis.inf(), axis.sup());
+                let support = parameter.bounds_spec();
+                if support.min.is_some_and(|min| lo < min)
+                    || support.max.is_some_and(|max| hi > max)
+                {
+                    return Err(to_py_err(format!(
+                        "bounds for parameter `{}` must lie within its declared support",
+                        parameter.name()
+                    )));
+                }
+                if parameter.is_periodic() && support.max == Some(hi) {
+                    hi = hi.next_down();
+                }
+                if lo > hi {
+                    return Err(to_py_err(format!(
+                        "bounds for parameter `{}` have no point in its canonical range",
+                        parameter.name()
+                    )));
+                }
+                Ok((lo, hi))
+            })
+            .collect::<PyResult<Vec<_>>>()
+            .map(Self)
+    }
+
+    fn transform(&self) -> PyResult<Box<dyn Transform<f64, NalgebraProvider>>> {
+        Ok(Box::new(
+            Bounds::for_minimization(self.0.iter().copied()).map_err(to_py_err)?,
+        ))
+    }
+
+    fn initialize(&self, point: Vector, explicit: bool) -> PyResult<Vector> {
+        if explicit
+            && point
+                .to_vec()
+                .iter()
+                .zip(&self.0)
+                .any(|(&x, &(lo, hi))| x < lo || x > hi)
+        {
+            return Err(PyValueError::new_err(
+                "initial point must lie inside the effective fit bounds",
+            ));
+        }
+        Ok(self.adjust_initial(point, None))
+    }
+
+    fn adjust_initial(&self, point: Vector, seed: Option<u64>) -> Vector {
+        let mut rng = seed.map(fastrand::Rng::with_seed);
+        Vector::from_vec(
+            point
+                .to_vec()
+                .into_iter()
+                .zip(&self.0)
+                .map(|(x, &(lo, hi))| {
+                    if lo == hi {
+                        lo
+                    } else if lo.is_finite() && hi.is_finite() {
+                        if let Some(rng) = rng.as_mut() {
+                            let u = rng.f64();
+                            ((1.0 - u) * lo + u * hi).clamp(lo, hi)
+                        } else if x < lo || x > hi {
+                            lo.midpoint(hi)
+                        } else {
+                            x
+                        }
+                    } else if lo.is_finite() && x <= lo {
+                        let interior = lo + lo.abs().max(1.0) * 0.01;
+                        if interior.is_finite() { interior } else { lo }
+                    } else if hi.is_finite() && x >= hi {
+                        let interior = hi - hi.abs().max(1.0) * 0.01;
+                        if interior.is_finite() { interior } else { hi }
+                    } else {
+                        x
+                    }
+                })
+                .collect(),
+        )
+    }
+}
+
+fn fit_box(
+    likelihood: &Likelihood,
+    bounds: Option<&Bound<'_, PyAny>>,
+    use_parameter_metadata: bool,
+) -> PyResult<Option<FitBox>> {
+    if bounds.is_some() && !use_parameter_metadata {
+        return Err(PyTypeError::new_err(
+            "bounds requires use_parameter_metadata=True",
+        ));
+    }
+    bounds
+        .map(|bounds| FitBox::from_python(likelihood, bounds))
+        .transpose()
+}
+
+struct RunOptions {
+    bounds: Option<FitBox>,
+    terminators: Vec<Py<PyAny>>,
+    observers: Vec<Py<PyAny>>,
+    seed: u64,
+    default_callbacks: bool,
+    use_parameter_metadata: bool,
+    max_evaluations: Option<usize>,
+}
+
+impl PyLikelihood {
+    fn restart_initial(
+        &self,
+        index: usize,
+        initial: Option<&Vector>,
+        seed: u64,
+        bounds: Option<&FitBox>,
+    ) -> Vector {
+        if index == 0
+            && let Some(initial) = initial
+        {
+            return initial.clone();
+        }
+        let seed = seed.wrapping_add((index as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        let point = Vector::from_vec(self.inner.sample_initial(seed));
+        match bounds {
+            Some(bounds) => bounds.adjust_initial(point, Some(seed)),
+            None => point,
+        }
+    }
+
+    fn fit_local(
+        &self,
+        py: Python<'_>,
+        initial: Vector,
+        config: Option<&Bound<'_, PyAny>>,
+        options: RunOptions,
+        parallel: bool,
+        batch_fraction: Option<f64>,
+    ) -> PyResult<PyFitResult> {
+        self.inner
+            .params()
+            .validate_free_values_classified(&initial.to_vec())
+            .map_err(to_py_err)?;
+        if let Some(fraction) = batch_fraction {
+            if parallel {
+                return Err(PyTypeError::new_err(
+                    "parallel and batch_fraction select different fit algorithms",
+                ));
+            }
+            let config = config
+                .map(|config| {
+                    config.extract::<PyRef<'_, PyAdamConfig>>().map_err(|_| {
+                        PyTypeError::new_err("batch_fraction requires AdamConfig or config=None")
+                    })
+                })
+                .transpose()?;
+            return self.run_stochastic_fit(py, initial, config.as_deref(), fraction, options);
+        }
+        if parallel {
+            return self.run_population_fit(py, initial, config, options);
+        }
+        if let Some(config) = config.and_then(|config| {
+            config
+                .extract::<PyRef<'_, PyProjectedGradientConfig>>()
+                .ok()
+        }) {
+            return self.run_projected_fit(py, initial, &config, options);
+        }
+        let RunOptions {
+            bounds,
+            terminators,
+            observers,
+            seed,
+            default_callbacks,
+            use_parameter_metadata,
+            max_evaluations,
+        } = options;
+        let problem = OwnedProblem::new(Arc::clone(&self.inner), max_evaluations);
         let metadata = problem.metadata();
         macro_rules! run {
             ($algorithm:ident, $config:expr, $optimizer:expr, $native:ident) => {{
@@ -1120,14 +1785,19 @@ impl PyLikelihood {
                     .map_err(to_py_fit_err);
             }};
             (@metadata $config:ident, native) => {
-                $config.with_parameter_names(metadata.parameter_names())
-                    .with_transform(metadata.native_transform().map_err(to_py_err)?)
-                    .map_err(to_py_err)?
-                    .with_bounds(metadata.native_bounds()).map_err(to_py_err)?
+                match &bounds {
+                    Some(bounds) => $config.with_parameter_names(metadata.parameter_names())
+                        .with_transform(laddu_fit::ganesh::traits::IdentityTransform).map_err(to_py_err)?
+                        .with_bounds(bounds.0.iter().copied()).map_err(to_py_err)?,
+                    None => $config.with_parameter_names(metadata.parameter_names())
+                        .with_transform(metadata.native_transform().map_err(to_py_err)?)
+                        .map_err(to_py_err)?
+                        .with_bounds(metadata.native_bounds()).map_err(to_py_err)?,
+                }
             };
             (@metadata $config:ident, smooth) => {
                 $config.with_parameter_names(metadata.parameter_names())
-                    .with_transform(metadata.minimizer_transform().map_err(to_py_err)?)
+                    .with_transform(match &bounds { Some(bounds) => bounds.transform()?, None => metadata.minimizer_transform().map_err(to_py_err)? })
             };
         }
         if let Some(config) = config {
@@ -1210,166 +1880,48 @@ impl PyLikelihood {
         run!(LBFGSB, LBFGSBConfig::default(), LBFGSB::default(), native);
     }
 
-    #[pyo3(signature = (
-        restarts,
-        initial: "Sequence[float] | numpy.typing.NDArray[numpy.float32 | numpy.float64] | dict[str, float] | None" = None,
-        *,
-        config: "object | None" = None,
-        seed=0,
-        terminators: "Sequence[object]" = Vec::new(),
-        observers: "Sequence[object]" = Vec::new(),
-        default_callbacks=true,
-        use_parameter_metadata=true
-    ))]
-    /// Run a deterministic ensemble of independent fit restarts.
-    ///
-    /// The first restart uses ``initial`` when supplied. Remaining starts are
-    /// reproducibly sampled from parameter initialization ranges. Fits execute
-    /// serially so Python callbacks and per-fit thread pools are not oversubscribed.
-    /// Configurations, observers, and the default_callbacks and
-    /// use_parameter_metadata controls have the same meaning as in ``fit``.
-    #[allow(clippy::too_many_arguments)]
-    fn fit_restarts(
+    fn run_stochastic_fit(
         &self,
         py: Python<'_>,
-        restarts: usize,
-        initial: Option<&Bound<'_, PyAny>>,
-        config: Option<&Bound<'_, PyAny>>,
-        seed: u64,
-        terminators: Vec<Py<PyAny>>,
-        observers: Vec<Py<PyAny>>,
-        default_callbacks: bool,
-        use_parameter_metadata: bool,
-    ) -> PyResult<Vec<PyFitResult>> {
-        if restarts == 0 {
-            return Err(pyo3::exceptions::PyValueError::new_err(
-                "restarts must be positive",
-            ));
-        }
-        let mut summaries = Vec::with_capacity(restarts);
-        for index in 0..restarts {
-            let callbacks = terminators
-                .iter()
-                .map(|callback| callback.clone_ref(py))
-                .collect();
-            let summary = if index == 0 && initial.is_some() {
-                self.fit(
-                    py,
-                    initial,
-                    config,
-                    callbacks,
-                    observers.iter().map(|o| o.clone_ref(py)).collect(),
-                    seed,
-                    default_callbacks,
-                    use_parameter_metadata,
-                )?
-            } else {
-                let start = self.inner.sample_initial(
-                    seed.wrapping_add((index as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)),
-                );
-                let start = PyArray1::from_vec(py, start).into_any();
-                self.fit(
-                    py,
-                    Some(&start),
-                    config,
-                    callbacks,
-                    observers.iter().map(|o| o.clone_ref(py)).collect(),
-                    seed,
-                    default_callbacks,
-                    use_parameter_metadata,
-                )?
-            };
-            summaries.push(summary);
-        }
-        Ok(summaries)
-    }
-
-    #[pyo3(signature = (
-        initial: "Sequence[float] | numpy.typing.NDArray[numpy.float32 | numpy.float64] | dict[str, float] | None" = None,
-        *,
-        config=None,
-        fraction=0.1,
-        seed=0,
-        terminators: "Sequence[object]" = Vec::new(),
-        observers: "Sequence[object]" = Vec::new(),
-        default_callbacks=true,
-        use_parameter_metadata=true
-    ))]
-    #[allow(clippy::too_many_arguments)]
-    /// Minimize this likelihood with stochastic Adam updates.
-    ///
-    /// Parameters
-    /// ----------
-    /// initial : sequence, numpy.ndarray, or dict[str, float], optional
-    ///     Initial free-parameter values.
-    /// config : ganesh.AdamConfig, optional
-    ///     Adam optimizer configuration. ``None`` uses the default
-    ///     configuration.
-    /// fraction : float, default=0.1
-    ///     Fraction of events sampled for each stochastic evaluation. Must lie
-    ///     in ``(0, 1]``.
-    /// seed : int, default=0
-    ///     Seed for reproducible event subsampling.
-    /// terminators, observers : sequence, optional
-    ///     ganesh callbacks applied during optimization, including AdamEMATerminator.
-    /// default_callbacks : bool, default=True
-    ///     Include ganesh's default Adam EMA termination criterion.
-    /// use_parameter_metadata : bool, default=True
-    ///     Install likelihood names and transforms. False preserves the config.
-    ///
-    /// Values and gradients at an update use the same event batch. Each
-    /// gradient consumes the cached pair, so an unchanged point can draw a new
-    /// batch on the next update. Equal seeds reproduce the batch sequence.
-    ///
-    /// Returns
-    /// -------
-    /// ganesh.MinimizationSummary
-    ///     Final optimizer state and convergence metadata.
-    ///
-    /// Raises
-    /// ------
-    /// ValueError
-    ///     If `fraction` is outside ``(0, 1]``.
-    /// LadduError
-    ///     If preparation or an objective evaluation fails.
-    fn fit_stochastic(
-        &self,
-        py: Python<'_>,
-        initial: Option<&Bound<'_, PyAny>>,
+        initial: Vector,
         config: Option<&PyAdamConfig>,
         fraction: f64,
-        seed: u64,
-        terminators: Vec<Py<PyAny>>,
-        observers: Vec<Py<PyAny>>,
-        default_callbacks: bool,
-        use_parameter_metadata: bool,
-    ) -> PyResult<PyMinimizationSummary> {
+        options: RunOptions,
+    ) -> PyResult<PyFitResult> {
         if !(fraction > 0.0 && fraction <= 1.0) {
-            return Err(pyo3::exceptions::PyValueError::new_err(
-                "fraction must be in (0, 1]",
-            ));
+            return Err(PyValueError::new_err("batch_fraction must be in (0, 1]"));
         }
-        let initial = initial_vector(&self.inner, initial)?;
-        let metadata = FitProblem::<_, f64>::new(&*self.inner);
-        let config = match config {
-            Some(config) => config.to_rust().map_err(to_py_err)?,
-            None => AdamConfig::default(),
-        };
-        let config = if use_parameter_metadata {
-            config
-                .with_parameter_names(metadata.parameter_names())
-                .with_transform(metadata.minimizer_transform().map_err(to_py_err)?)
-        } else {
-            config
-        };
+        let RunOptions {
+            bounds,
+            terminators,
+            observers,
+            seed,
+            default_callbacks,
+            use_parameter_metadata,
+            max_evaluations,
+        } = options;
         let problem = OwnedStochasticProblem {
-            objective: Arc::clone(&self.inner),
+            problem: OwnedProblem::new(Arc::clone(&self.inner), max_evaluations),
             fraction,
             next_seed: AtomicU64::new(seed),
             cache: parking_lot::Mutex::new(None),
         };
+        let metadata = problem.problem.metadata();
+        let config = config
+            .map_or_else(|| Ok(AdamConfig::default()), PyAdamConfig::to_rust)
+            .map_err(to_py_err)?;
+        let config = if use_parameter_metadata {
+            config
+                .with_parameter_names(metadata.parameter_names())
+                .with_transform(match &bounds {
+                    Some(bounds) => bounds.transform()?,
+                    None => metadata.minimizer_transform().map_err(to_py_err)?,
+                })
+        } else {
+            config
+        };
         let callbacks = algorithm_callbacks!(Adam, py, default_callbacks, terminators, observers)?;
-        let mut summary = process_with_python_callbacks(
+        let summary = process_with_python_callbacks(
             &mut Adam::default(),
             &problem,
             &(),
@@ -1378,207 +1930,7 @@ impl PyLikelihood {
             callbacks,
             to_py_fit_err,
         )?;
-        let (values, _) = laddu_fit::validate_endpoint(&*self.inner, &summary.x.to_vec())
-            .map_err(to_py_fit_err)?;
-        summary.x = Vector::from_vec(values);
-        summary.evals.record_f();
-        Ok(summary.into())
-    }
-
-    #[pyo3(signature = (
-        samples,
-        initial: "Sequence[float] | numpy.typing.NDArray[numpy.float32 | numpy.float64] | dict[str, float] | None" = None,
-        *,
-        config: "object | None" = None,
-        seed=0,
-        terminators: "Sequence[object]" = Vec::new(),
-        observers: "Sequence[object]" = Vec::new(),
-        default_callbacks=true,
-        use_parameter_metadata=true,
-        return_fits=false,
-        partial=false
-    ))]
-    /// Poisson-bootstrap observed datasets, refit each replica, and retain the
-    /// paired likelihood and parameter draws for cross-section propagation.
-    /// Configurations, observers, and the default_callbacks and
-    /// use_parameter_metadata controls are forwarded to each ``fit``.
-    /// With ``return_fits=True``, return ``(ensemble, fit_results)`` in replica order.
-    /// With ``partial=True``, return a BootstrapFitResult with successful and failed
-    /// records. Domain errors and nonconvergence are retained per replica.
-    #[allow(clippy::too_many_arguments)]
-    fn bootstrap_fit(
-        &self,
-        py: Python<'_>,
-        samples: usize,
-        initial: Option<&Bound<'_, PyAny>>,
-        config: Option<&Bound<'_, PyAny>>,
-        seed: u64,
-        terminators: Vec<Py<PyAny>>,
-        observers: Vec<Py<PyAny>>,
-        default_callbacks: bool,
-        use_parameter_metadata: bool,
-        return_fits: bool,
-        partial: bool,
-    ) -> PyResult<Py<PyAny>> {
-        let mut fits = Vec::new();
-        let fit = |replica: &Arc<Likelihood>, index: usize| {
-            let replica_python = PyLikelihood {
-                inner: Arc::clone(replica),
-            };
-            let callbacks = terminators
-                .iter()
-                .map(|callback| callback.clone_ref(py))
-                .collect();
-            let summary = replica_python.fit(
-                py,
-                initial,
-                config,
-                callbacks,
-                observers.iter().map(|o| o.clone_ref(py)).collect(),
-                seed,
-                default_callbacks,
-                use_parameter_metadata,
-            )?;
-            if partial && summary.inner.outcome() != FitOutcome::Converged {
-                return Err(ReplicaDidNotConverge::new_err(
-                    summary.inner.terminal_message().to_owned(),
-                ));
-            }
-            let values = summary.inner.values().to_vec();
-            if partial || return_fits {
-                fits.push((index, seed.wrapping_add(index as u64), summary));
-            }
-            Ok(values)
-        };
-        if partial {
-            let outcome = Ensemble::bootstrap_fit_partial(
-                &self.inner,
-                samples,
-                seed,
-                fit,
-                |error: &PyErr| {
-                    error.is_instance_of::<FitDomainError>(py)
-                        || error.is_instance_of::<ReplicaDidNotConverge>(py)
-                },
-            )
-            .map_err(|error| bootstrap_error(py, error))?;
-            let result = PyBootstrapFitResult {
-                ensemble: outcome.ensemble.map(|inner| PyEnsemble { inner }),
-                successes: fits,
-                failures: outcome
-                    .failures
-                    .into_iter()
-                    .map(|failure| (failure.index, failure.seed, failure.source))
-                    .collect(),
-            };
-            return Ok(result.into_pyobject(py)?.into_any().unbind());
-        }
-        let inner = Ensemble::bootstrap_fit(&self.inner, samples, seed, fit)
-            .map_err(|error| bootstrap_error(py, error))?;
-        let ensemble = PyEnsemble { inner };
-        if return_fits {
-            let fits: Vec<_> = fits.into_iter().map(|(_, _, fit)| fit).collect();
-            Ok((ensemble, fits).into_pyobject(py)?.into_any().unbind())
-        } else {
-            Ok(ensemble.into_pyobject(py)?.into_any().unbind())
-        }
-    }
-
-    #[pyo3(signature = (
-        init,
-        *,
-        config: "object | None" = None,
-        seed=0,
-        terminators: "Sequence[object]" = Vec::new(),
-        observers: "Sequence[object]" = Vec::new(),
-        default_callbacks=true,
-        use_parameter_metadata=true
-    ))]
-    /// Sample the likelihood with AIES or the ensemble slice sampler (ESS).
-    ///
-    /// Parameters
-    /// ----------
-    /// init : ganesh.AIESInit or ganesh.ESSInit
-    ///     Initial walker ensemble; selects the sampler.
-    /// config : ganesh.AIESConfig or ganesh.ESSConfig, optional
-    ///     Matching sampler configuration. ``None`` uses its defaults.
-    ///     Move mixtures, chain storage, and tuning settings pass through.
-    /// seed : int, default=0
-    ///     Random seed for proposal generation.
-    /// terminators, observers : sequence, optional
-    ///     ganesh callbacks, including AutocorrelationTerminator.
-    /// default_callbacks : bool, default=True
-    ///     Include ganesh's default sampler termination criteria.
-    /// use_parameter_metadata : bool, default=True
-    ///     Install likelihood names and linear scaling. False preserves the
-    ///     supplied config, including transforms. Nonlinear transforms need
-    ///     appropriate Jacobian handling to preserve a posterior density.
-    ///
-    /// Returns
-    /// -------
-    /// ganesh.MCMCSummary
-    ///     Samples, acceptance diagnostics, and final ensemble state.
-    ///
-    /// Raises
-    /// ------
-    /// LadduError
-    ///     If parameter transformation, initialization, or sampling fails.
-    #[allow(clippy::too_many_arguments)]
-    fn sample(
-        &self,
-        py: Python<'_>,
-        init: &Bound<'_, PyAny>,
-        config: Option<&Bound<'_, PyAny>>,
-        seed: u64,
-        terminators: Vec<Py<PyAny>>,
-        observers: Vec<Py<PyAny>>,
-        default_callbacks: bool,
-        use_parameter_metadata: bool,
-    ) -> PyResult<PyMCMCSummary> {
-        let problem = OwnedProblem::new(Arc::clone(&self.inner));
-        let metadata = problem.metadata();
-        macro_rules! run_sampler {
-            ($algorithm:ident, $pyinit:ident, $pyconfig:ident, $config:ident) => {{
-                let init = init
-                    .extract::<PyRef<'_, $pyinit>>()?
-                    .to_rust()
-                    .map_err(to_py_err)?;
-                let config = match config {
-                    Some(config) => config
-                        .extract::<PyRef<'_, $pyconfig>>()?
-                        .to_rust()
-                        .map_err(to_py_err)?,
-                    None => $config::default(),
-                };
-                let config = if use_parameter_metadata {
-                    config
-                        .with_parameter_names(metadata.parameter_names())
-                        .with_transform(metadata.sampler_transform().map_err(to_py_err)?)
-                } else {
-                    config
-                };
-                let callbacks = algorithm_callbacks!(
-                    $algorithm,
-                    py,
-                    default_callbacks,
-                    terminators,
-                    observers
-                )?;
-                let summary = process_with_python_callbacks(
-                    &mut $algorithm::new(Some(seed)),
-                    &problem,
-                    &(),
-                    init,
-                    config,
-                    callbacks,
-                    to_py_err,
-                )?;
-                return Ok(summary.into());
-            }};
-        }
-        if init.extract::<PyRef<'_, PyESSInit>>().is_ok() {
-            run_sampler!(ESS, PyESSInit, PyESSConfig, ESSConfig);
-        }
-        run_sampler!(AIES, PyAIESInit, PyAIESConfig, AIESConfig);
+        PyFitResult::from_summary(summary, &metadata.parameter_names(), &self.inner)
+            .map_err(to_py_fit_err)
     }
 }

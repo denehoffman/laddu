@@ -161,7 +161,7 @@ def test_explicit_bounds_names_and_transforms_survive_expert_path():
     assert 0.8 <= fit.values[0] <= 1.2
     assert fit.covariance is None
     assert fit.objective == pytest.approx(target.value(fit.values))
-    np.testing.assert_array_equal(fit.raw_ganesh_summary.x0, [0.5])
+    np.testing.assert_array_equal(fit.raw.x0, [0.5])
 
 
 @pytest.mark.parametrize('algorithm', ['CMAES', 'DifferentialEvolution', 'SimulatedAnnealing', 'PSO'])
@@ -209,20 +209,20 @@ def test_stochastic_adam_is_reproducible_and_uses_custom_callbacks(fraction):
     target = likelihood()
 
     def fit(seed):
-        return target.fit_stochastic(
+        return target.fit(
             config=ld.ganesh.AdamConfig(alpha=0.05),
-            fraction=fraction,
+            batch_fraction=fraction,
             seed=seed,
             default_callbacks=False,
             terminators=[ld.ganesh.AdamEMATerminator(patience=100), ld.ganesh.MaxSteps(8)],
         )
 
     a, b = fit(123), fit(123)
-    np.testing.assert_array_equal(a.x, b.x)
-    assert np.isfinite(a.fx)
-    assert a.x[0] != 0.5
+    np.testing.assert_array_equal(a.values, b.values)
+    assert np.isfinite(a.objective)
+    assert a.values[0] != 0.5
     if fraction < 1:
-        assert not np.array_equal(a.x, fit(124).x)
+        assert not np.array_equal(a.values, fit(124).values)
     else:
         # With full batches, stochastic Adam follows deterministic Adam exactly.
         deterministic = target.fit(
@@ -230,7 +230,7 @@ def test_stochastic_adam_is_reproducible_and_uses_custom_callbacks(fraction):
             default_callbacks=False,
             terminators=[ld.ganesh.MaxSteps(8)],
         )
-        np.testing.assert_allclose(a.x, deterministic.values, rtol=1e-12)
+        np.testing.assert_allclose(a.values, deterministic.values, rtol=1e-12)
 
 
 @pytest.mark.parametrize('method', ['fit_restarts', 'bootstrap_fit'])

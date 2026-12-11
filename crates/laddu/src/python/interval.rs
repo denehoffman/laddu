@@ -1,3 +1,4 @@
+use laddu_expr::parameters::ParamLayout;
 use laddu_runtime::interval::{EventInput, Interval, IntervalError, IntervalModel, IntervalOps};
 use numpy::{
     IntoPyArray,
@@ -26,12 +27,25 @@ fn interval_error(error: IntervalError) -> PyErr {
     }
 }
 
-fn parameter_box(
-    model: &IntervalModel,
+pub(super) fn parameter_box(
+    layout: &ParamLayout,
     bounds: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<Vec<Interval>> {
+    let defaults = || {
+        layout
+            .free_parameters()
+            .map(|spec| {
+                let bounds = spec.bounds_spec();
+                Interval::try_new(
+                    bounds.min.unwrap_or(f64::NEG_INFINITY),
+                    bounds.max.unwrap_or(f64::INFINITY),
+                )
+                .map_err(|err| to_py_err(format!("parameter `{}`: {err}", spec.name())))
+            })
+            .collect::<PyResult<Vec<_>>>()
+    };
     let Some(bounds) = bounds else {
-        return model.parameter_domain().map_err(interval_error);
+        return defaults();
     };
     let Ok(mapping) = bounds.cast::<PyMapping>() else {
         let values = bounds.extract::<Vec<Bound<'_, PyAny>>>().map_err(|_| {
@@ -42,8 +56,7 @@ fn parameter_box(
             .map(|value| extract_interval(value, "parameter bounds"))
             .collect();
     };
-    let layout = model.params();
-    let mut result = model.parameter_domain().map_err(interval_error)?;
+    let mut result = defaults()?;
     for item in mapping.items()? {
         let (key, value) = item.extract::<(Bound<'_, PyAny>, Bound<'_, PyAny>)>()?;
         let name = key.extract::<String>()?;
@@ -122,7 +135,7 @@ pub(super) fn evaluate<'py>(
     event_bounds: Option<&Bound<'_, PyMapping>>,
     real: bool,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let parameters = parameter_box(model, parameters)?;
+    let parameters = parameter_box(model.params(), parameters)?;
     if let Some(dataset) = dataset {
         if event_bounds.is_some() {
             return Err(to_py_err("supply either dataset or event_bounds"));
