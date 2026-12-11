@@ -120,9 +120,9 @@ def sequential_wave(
     helicity_axis = production.vec3('X')
     production_normal = beam_axis.cross(helicity_axis)
     y_axis = ld.Vec3.y_axis()
-    production_theta = production.theta('X', z_axis=beam_axis, y_hint=y_axis)
+    production_theta = production.theta('X', z_axis=beam_axis)
     production_phi = production.phi('X', z_axis=beam_axis, y_hint=y_axis)
-    decay_theta = decay.theta('ks1', z_axis=helicity_axis, y_hint=production_normal)
+    decay_theta = decay.theta('ks1', z_axis=helicity_axis)
     decay_phi = decay.phi('ks1', z_axis=helicity_axis, y_hint=production_normal)
 
     resonance_spin = resonance.spin

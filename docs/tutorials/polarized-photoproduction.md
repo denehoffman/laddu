@@ -31,9 +31,9 @@ beam_axis = production.vec3("gamma")
 helicity_axis = production.vec3("X")
 production_normal = beam_axis.cross(helicity_axis)
 
-theta_p = production.theta("X", z_axis=beam_axis, y_hint=ld.Vec3.y_axis())
+theta_p = production.theta("X", z_axis=beam_axis)
 phi_p = production.phi("X", z_axis=beam_axis, y_hint=ld.Vec3.y_axis())
-theta_h = decay.theta("ks1", z_axis=helicity_axis, y_hint=production_normal)
+theta_h = decay.theta("ks1", z_axis=helicity_axis)
 phi_h = decay.phi("ks1", z_axis=helicity_axis, y_hint=production_normal)
 ```
 

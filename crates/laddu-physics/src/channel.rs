@@ -563,15 +563,22 @@ impl<'a> VertexView<'a> {
 
     /// Construct an edge's polar angle about the supplied axis.
     ///
+    /// If the momentum or polar axis is zero, the point value uses the
+    /// convention for `atan2` at the origin.
+    ///
     /// # Errors
     ///
     /// Returns [`LadduPhysicsError`] when the edge's rest-frame momentum cannot
     /// be resolved.
-    pub fn theta(&self, edge: &str, z_axis: Vec3, y_hint: Vec3) -> LadduPhysicsResult<Expr> {
-        Ok(self.costheta(edge, z_axis, y_hint)?.acos())
+    pub fn theta(&self, edge: &str, z_axis: Vec3) -> LadduPhysicsResult<Expr> {
+        let p = self.vec3(edge)?;
+        Ok(laddu_expr::atan2(p.cross(&z_axis).mag(), p.dot(&z_axis)))
     }
 
     /// Construct an edge's azimuthal angle in the supplied coordinate frame.
+    ///
+    /// A collapsed transverse reference uses the point convention for
+    /// `atan2` at the origin.
     ///
     /// # Errors
     ///
@@ -579,11 +586,10 @@ impl<'a> VertexView<'a> {
     /// be resolved.
     pub fn phi(&self, edge: &str, z_axis: Vec3, y_hint: Vec3) -> LadduPhysicsResult<Expr> {
         let p = self.vec3(edge)?;
-        let z = z_axis.unit();
-        let z_component = &z * &y_hint.dot(&z);
-        let y = (y_hint - z_component).unit();
-        let x = y.cross(&z);
-        Ok(laddu_expr::atan2(p.dot(&y), p.dot(&x)))
+        let x = y_hint.cross(&z_axis);
+        let y = z_axis.cross(&x);
+        // Both arguments have the same scale compared with unit frame axes.
+        Ok(laddu_expr::atan2(p.dot(&y), z_axis.mag() * p.dot(&x)))
     }
 
     /// Construct one of the Mandelstam invariants for a two-to-two vertex.
@@ -696,7 +702,10 @@ impl Channel {
 mod tests {
     use approx::assert_relative_eq;
     use laddu_compile::{CompileOptions, CompiledModel};
-    use laddu_runtime::CpuBackend;
+    use laddu_runtime::{
+        CpuBackend,
+        interval::{EnclosureOps, Interval, IntervalModel, IntervalOps},
+    };
 
     use super::*;
     use crate::vectors::{RealVec3, RealVec4};
@@ -792,10 +801,20 @@ mod tests {
             0.0
         );
         assert_relative_eq!(
-            eval(vertex.theta("a", Vec3::z(), Vec3::y()).unwrap()),
+            eval(vertex.theta("a", Vec3::z()).unwrap()),
             std::f64::consts::FRAC_PI_2
         );
         assert_relative_eq!(eval(vertex.phi("a", Vec3::z(), Vec3::y()).unwrap()), 0.0);
+
+        let hint = Vec3::new(0.0, laddu_expr::event_scalar("tilt"), 1.0);
+        let phi = vertex.phi("a", Vec3::z(), hint).unwrap();
+        let model = CompiledModel::from_expr(&phi).unwrap();
+        let bounds = IntervalModel::prepare(&model)
+            .unwrap()
+            .bounds(&[], &[Interval::new(-0.1, 0.1)])
+            .unwrap();
+        assert!(bounds.re.contains(0.0));
+        assert!(bounds.re.contains(std::f64::consts::PI));
     }
 
     #[test]
