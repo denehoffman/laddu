@@ -243,7 +243,11 @@ macro_rules! laddu_python_module {
             #[pymodule_export]
             use $crate::python::io::PySchema as Schema;
             #[pymodule_export]
-            use $crate::python::fit::{PyAnalysisSnapshot as AnalysisSnapshot, PyBootstrapFitResult as BootstrapFitResult, PyBoundFitState as BoundFitState, PyFitArtifact as FitArtifact, PyFitEnsembleArtifact as FitEnsembleArtifact, PyFitResult as FitResult, PyInformationCriteria as InformationCriteria};
+            use $crate::python::fit::{PyAnalysisSnapshot as AnalysisSnapshot, PyBootstrapFitResult as BootstrapFitResult, PyBoundFitState as BoundFitState, PyBoundedFitResult as BoundedFitResult, PyFitArtifact as FitArtifact, PyFitEnsembleArtifact as FitEnsembleArtifact, PyFitResult as FitResult, PyInformationCriteria as InformationCriteria};
+            #[pymodule_export]
+            use $crate::python::fit::PyLeastSquaresResult as LeastSquaresResult;
+            #[pymodule_export]
+            use $crate::python::fit::PyBoundedFitConfig as BoundedFitConfig;
             #[pymodule_export]
             use $crate::python::expr::{
                 PyExpr as Expr, acos, atan2, block, cis, complex, concatenate, cparameter, diag,

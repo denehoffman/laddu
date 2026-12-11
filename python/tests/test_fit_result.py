@@ -44,8 +44,8 @@ def test_fit_result_exposes_stable_converged_fields_and_raw_summary() -> None:
     assert fit.covariance is not None
     assert fit.standard_errors is not None
     assert fit.diagnostics['function_evaluations'] > 0
-    assert isinstance(fit.raw_ganesh_summary, ld.ganesh.MinimizationSummary)
-    np.testing.assert_allclose(fit.raw_ganesh_summary.x, fit.values)
+    assert isinstance(fit.raw, ld.ganesh.MinimizationSummary)
+    np.testing.assert_allclose(fit.raw.x, fit.values)
 
 
 def test_information_criteria_use_data_terms_and_count_shared_free_parameters_once() -> None:

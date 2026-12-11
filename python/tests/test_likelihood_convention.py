@@ -41,13 +41,13 @@ def test_values_and_gradients_use_minus_two_log_likelihood(kind, penalties):
     assert likelihood.value([0.7]) == pytest.approx(expected)
     assert likelihood.nll([0.7]) == pytest.approx(expected)
     np.testing.assert_allclose(gradient, [expected_gradient])
-    stochastic = likelihood.fit_stochastic(
+    stochastic = likelihood.fit(
         initial=[0.7],
-        fraction=1.0,
+        batch_fraction=1.0,
         default_callbacks=False,
         terminators=[ld.ganesh.MaxSteps(1)],
     )
-    assert stochastic.fx == pytest.approx(likelihood.value(stochastic.x))
+    assert stochastic.objective == pytest.approx(likelihood.value(stochastic.values))
 
 
 def poisson_rate_target(
@@ -196,7 +196,7 @@ def test_poisson_rate_fit_keeps_physical_covariance():
     assert fit.standard_errors is not None
     np.testing.assert_allclose(fit.covariance, [[25.0]], rtol=1e-3)
     np.testing.assert_allclose(fit.standard_errors, [5.0], rtol=1e-3)
-    np.testing.assert_allclose(fit.covariance, 2.0 * fit.raw_ganesh_summary.covariance)
+    np.testing.assert_allclose(fit.covariance, 2.0 * fit.raw.covariance)
 
 
 @pytest.mark.parametrize('sampler', ['AIES', 'ESS'])
