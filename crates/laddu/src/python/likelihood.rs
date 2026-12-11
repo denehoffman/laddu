@@ -839,7 +839,7 @@ impl PyLikelihood {
         Ok(inner.into())
     }
 
-    #[pyo3(signature = (term_name, generated_mc, luminosity, parameters, *, ensemble=None, projections: "dict[str, Axis | Sequence[Axis]] | None"=None, components=None))]
+    #[pyo3(signature = (term_name, generated_mc, luminosity, parameters, *, ensemble=None, projections: "dict[str, Axis | Sequence[Axis]] | None"=None, components: "dict[str, Sequence[str]] | None" = None))]
     /// Fitted generated-MC intensity divided by luminosity. Requires an extended term.
     /// Supplying named projections shares their evaluation with the scalar total;
     /// matching `CrossSection.project` requests reuse those retained outputs.

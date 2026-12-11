@@ -109,7 +109,8 @@ def export_search_fixtures(
     output: Path, model: ld.Model, mass_squared: ld.Expr, data: ld.Dataset, mc: ld.Dataset
 ) -> None:
     """Write fixed binary64 rows and source graphs for the Rust search benchmark."""
-    mass_bounds_mev = tuple(endpoint * 1000 for endpoint in FIT_BOUNDS)
+    low, high = FIT_BOUNDS
+    mass_bounds_mev = (low * 1000, high * 1000)
     mass = 0.001 * ld.parameter('mass_mev', initial=mass_bounds_mev, bounds=mass_bounds_mev, unit='MeV')
     continuum_bounds = (0.35, 0.8)
     continuum = ld.parameter('continuum', initial=continuum_bounds, bounds=continuum_bounds)
@@ -127,7 +128,10 @@ def export_search_fixtures(
     for name, dataset in (('data', data), ('mc', mc)):
         with (output / f'{name}.bin').open('wb') as handle:
             for batch in dataset.batches():
-                np.column_stack((batch.p4s['X'], batch.weights)).astype('<f8').tofile(handle)
+                weights = batch.weights
+                if weights is None:
+                    weights = np.ones(len(batch))
+                np.column_stack((batch.p4s['X'], weights)).astype('<f8').tofile(handle)
 
 
 def style_axes(ax: plt.Axes, *, grid: bool = True) -> None:
@@ -308,12 +312,18 @@ def main() -> None:
 
     initial = likelihood.sample_parameters(seed=RESTART_SEED)
     single, single_seconds = timed(likelihood.fit, initial, config=local_config, terminators=terminators)
+    if not isinstance(single, ld.FitResult):
+        message = 'expected an L-BFGS-B fit result'
+        raise TypeError(message)
     restarts, restarts_seconds = timed(
         likelihood.fit_restarts, RESTARTS, config=local_config, seed=RESTART_SEED, terminators=terminators
     )
 
     bounded_config = ld.BoundedFitConfig(absolute_tolerance=args.absolute_tolerance)
     bounded, bounded_seconds = timed(likelihood.fit, config=bounded_config, max_evaluations=args.max_evaluations)
+    if not isinstance(bounded, ld.BoundedFitResult):
+        message = 'expected a bounded fit result'
+        raise TypeError(message)
     parameters, minimum = bounded.parameters, bounded.minimum
     if parameters is None or minimum is None:
         message = f'global fit returned no bounded solution ({bounded.stop_reason})'
@@ -368,7 +378,7 @@ def main() -> None:
             'seconds': bounded_seconds,
             'mass_gev': global_mass,
             'stop_reason': bounded.stop_reason,
-            'minimum': bounded.minimum,
+            'minimum': minimum,
             'gap': bounded.gap,
             'box_evaluations': bounded.box_evaluations,
             'singleton_evaluations': bounded.singleton_evaluations,

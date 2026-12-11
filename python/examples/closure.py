@@ -300,11 +300,15 @@ def fit_likelihood(
 ) -> ld.FitResult:
     """Fit one likelihood, optionally showing the central fit's progress."""
     observers = [ld.ganesh.ProgressObserver(interval=1)] if progress else []
-    return likelihood.fit(
-        initial=ld.ganesh.VectorInit(initial),
+    result = likelihood.fit(
+        initial=initial,
         terminators=[ld.ganesh.MaxSteps(max_steps)],
         observers=observers,
     )
+    if not isinstance(result, ld.FitResult):
+        message = 'expected an L-BFGS-B fit result'
+        raise TypeError(message)
+    return result
 
 
 def plot_closure(

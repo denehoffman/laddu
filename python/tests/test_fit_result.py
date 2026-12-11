@@ -65,6 +65,7 @@ def test_information_criteria_use_data_terms_and_count_shared_free_parameters_on
     )
 
     fit = regularized.fit()
+    assert isinstance(fit, ld.FitResult)
     data_objective = data_only.value(fit.values)
     criteria = fit.information_criteria
     n_observations = 5
@@ -90,10 +91,12 @@ def test_information_criteria_sum_independent_bin_fits_like_a_joint_fit() -> Non
     left = term('left', [0.2, 0.3, 0.4])
     right = term('right', [0.5, 0.7])
     empty = term('empty', [])
-    left_fit = ld.Likelihood([left]).fit().information_criteria
-    right_fit = ld.Likelihood([right]).fit().information_criteria
-    empty_fit = ld.Likelihood([empty]).fit().information_criteria
-    joint = ld.Likelihood([left, right, empty]).fit().information_criteria
+    fits = [ld.Likelihood(terms).fit() for terms in ([left], [right], [empty], [left, right, empty])]
+    criteria = []
+    for fit in fits:
+        assert isinstance(fit, ld.FitResult)
+        criteria.append(fit.information_criteria)
+    left_fit, right_fit, empty_fit, joint = criteria
 
     assert left_fit is not None
     assert right_fit is not None
@@ -118,6 +121,7 @@ def test_information_criteria_sum_independent_bin_fits_like_a_joint_fit() -> Non
 
 def test_fit_result_distinguishes_terminal_nonconvergence() -> None:
     fit = likelihood().fit(terminators=[ld.ganesh.MaxSteps(1)])
+    assert isinstance(fit, ld.FitResult)
 
     assert fit.outcome == 'not_converged'
     assert not fit.converged
@@ -130,6 +134,7 @@ def test_fit_result_marks_uncomputed_inference_metadata_absent() -> None:
         terminators=[ld.ganesh.MaxSteps(100)],
     )
 
+    assert isinstance(fit, ld.FitResult)
     assert fit.covariance is None
     assert fit.standard_errors is None
 
@@ -137,6 +142,7 @@ def test_fit_result_marks_uncomputed_inference_metadata_absent() -> None:
 def test_fit_artifact_is_inspectable_and_binds_strictly() -> None:
     target = likelihood()
     fit = target.fit(terminators=[ld.ganesh.MaxSteps(100)])
+    assert isinstance(fit, ld.FitResult)
     artifact = fit.artifact()
 
     assert artifact.artifact_kind == 'laddu.fit'
@@ -199,6 +205,7 @@ def test_fit_artifact_binds_order_changes_by_name() -> None:
     original = ld.Likelihood([first, second])
     reordered = ld.Likelihood([second, first])
     fit = original.fit(terminators=[ld.ganesh.MaxSteps(1)])
+    assert isinstance(fit, ld.FitResult)
 
     bound = fit.artifact().bind(reordered)
 
@@ -210,7 +217,9 @@ def test_fit_artifact_binds_order_changes_by_name() -> None:
 
 def test_fit_artifact_archive_round_trip_and_rejects_corruption(tmp_path: Path) -> None:
     target = likelihood()
-    artifact = target.fit(terminators=[ld.ganesh.MaxSteps(100)]).artifact()
+    fit = target.fit(terminators=[ld.ganesh.MaxSteps(100)])
+    assert isinstance(fit, ld.FitResult)
+    artifact = fit.artifact()
     path = tmp_path / 'fit.laddu'
 
     artifact.save(path)
@@ -257,7 +266,9 @@ def test_fit_artifact_archive_round_trip_and_rejects_corruption(tmp_path: Path) 
 
 
 def test_fit_artifact_rejects_malformed_covariance_shape(tmp_path: Path) -> None:
-    artifact = likelihood().fit(terminators=[ld.ganesh.MaxSteps(100)]).artifact()
+    fit = likelihood().fit(terminators=[ld.ganesh.MaxSteps(100)])
+    assert isinstance(fit, ld.FitResult)
+    artifact = fit.artifact()
     path = tmp_path / 'malformed-shape.laddu'
     artifact.save(path)
     archive = path.read_bytes()
@@ -283,7 +294,9 @@ def test_committed_v1_fit_artifact_fixture_remains_readable() -> None:
 
 
 def test_fit_artifact_round_trips_parameter_ensemble_identity(tmp_path: Path) -> None:
-    artifact = likelihood().fit(terminators=[ld.ganesh.MaxSteps(100)]).artifact()
+    fit = likelihood().fit(terminators=[ld.ganesh.MaxSteps(100)])
+    assert isinstance(fit, ld.FitResult)
+    artifact = fit.artifact()
     ensemble = ld.Ensemble.from_arrays([[0.1], [0.2]], parameter_names=['a'], source_id=ENSEMBLE_SOURCE_ID)
     artifact = artifact.with_ensemble(ensemble)
     path = tmp_path / 'ensemble.laddu'
@@ -305,6 +318,7 @@ def test_fit_artifact_round_trips_parameter_ensemble_identity(tmp_path: Path) ->
 def test_artifact_reconstructs_yields_without_refitting(tmp_path: Path) -> None:
     target = likelihood()
     fit = target.fit(terminators=[ld.ganesh.MaxSteps(100)])
+    assert isinstance(fit, ld.FitResult)
     generated = ld.Dataset.from_arrays(p4s={}, scalars={'x': [0.1, 0.3, 0.5, 0.9]}, weights=[1.0] * 4)
     ensemble = ld.Ensemble.from_arrays(
         [[float(fit.values[0])], [float(fit.values[0]) + 0.01]],
@@ -324,7 +338,9 @@ def test_artifact_reconstructs_yields_without_refitting(tmp_path: Path) -> None:
 
 def test_explicit_parameter_migration_and_snapshot_identity(tmp_path: Path) -> None:
     source = likelihood()
-    artifact = source.fit(terminators=[ld.ganesh.MaxSteps(1)]).artifact()
+    fit = source.fit(terminators=[ld.ganesh.MaxSteps(1)])
+    assert isinstance(fit, ld.FitResult)
+    artifact = fit.artifact()
     data = ld.Dataset.from_arrays(p4s={}, scalars={'x': [0.2, 0.4]}, weights=[1.0, 1.0])
     x = ld.scalar('x')
     renamed = ld.Likelihood(
@@ -380,7 +396,9 @@ def test_explicit_parameter_migration_and_snapshot_identity(tmp_path: Path) -> N
 
 
 def test_failed_replica_ids_preserve_gaps(tmp_path: Path) -> None:
-    artifact = likelihood().fit(terminators=[ld.ganesh.MaxSteps(1)]).artifact()
+    fit = likelihood().fit(terminators=[ld.ganesh.MaxSteps(1)])
+    assert isinstance(fit, ld.FitResult)
+    artifact = fit.artifact()
     ensemble = ld.Ensemble.from_arrays([[0.1], [0.3]], parameter_names=['a'], source_id=12)
     artifact = artifact.with_ensemble(ensemble).with_failed_replicas([(1, 7, 'failed')])
     attached = artifact.ensemble
@@ -441,7 +459,9 @@ def test_sparse_bootstrap_ensemble_round_trips_original_ids(tmp_path: Path) -> N
         assert seed == 17 + draw
         assert target.bootstrap(seed=seed).value(fit.values) == pytest.approx(fit.objective)
 
-    artifact = target.fit(initial=[1.0], config=config).artifact().with_ensemble(result.ensemble)
+    fit = target.fit(initial=[1.0], config=config)
+    assert isinstance(fit, ld.FitResult)
+    artifact = fit.artifact().with_ensemble(result.ensemble)
     path = tmp_path / 'sparse.laddu'
     artifact.save(path)
     saved = ld.FitArtifact.load(path)
@@ -466,6 +486,7 @@ def test_periodic_fit_endpoint_round_trips_to_projection() -> None:
     with pytest.raises(ld.LadduError):
         target.fit(initial=[np.pi])
     fit = target.fit(config=ld.ganesh.LBFGSBConfig(error_mode='skip'))
+    assert isinstance(fit, ld.FitResult)
     assert fit.converged
     np.testing.assert_array_equal(fit.values, [-np.pi])
     values = fit.artifact().bind(target).values

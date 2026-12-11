@@ -147,6 +147,7 @@ class FittedCrossSectionTests(unittest.TestCase):
         generated = dataset([0.0, 1.0], [1.0, 1.0])
         likelihood = ld.Likelihood([ld.ExtendedNLL(model, data=data, accepted_mc=data, name='signal')])
         fit = likelihood.fit(initial=[0.1], terminators=[ld.ganesh.MaxSteps(30)])
+        assert isinstance(fit, ld.FitResult)
         luminosity = ld.Luminosity(2.0, ld.AreaUnit.NANOBARN)
         direct = likelihood.cross_section('signal', generated, luminosity, fit.values)
         restored = fit.artifact().cross_section(likelihood, 'signal', generated_mc=generated, luminosity=luminosity)

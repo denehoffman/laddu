@@ -372,7 +372,9 @@ class ProvenEnvelopeTests(unittest.TestCase):
         )
         assert len(events) == N_EVENTS
         mass_squared = ld.Model(s).evaluate(events, real=True)
-        assert min(mass_squared) < pole_mass**2 < max(mass_squared)
+        assert isinstance(mass_squared, np.ndarray)
+        assert mass_squared.min() < pole_mass**2 < mass_squared.max()
+        assert report.envelope is not None
         assert report.maximum_weight <= report.envelope
 
 

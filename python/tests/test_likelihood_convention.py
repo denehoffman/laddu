@@ -47,6 +47,7 @@ def test_values_and_gradients_use_minus_two_log_likelihood(kind, penalties):
         default_callbacks=False,
         terminators=[ld.ganesh.MaxSteps(1)],
     )
+    assert isinstance(stochastic, ld.FitResult)
     assert stochastic.objective == pytest.approx(likelihood.value(stochastic.values))
 
 
@@ -57,6 +58,12 @@ def poisson_rate_target(
     accepted = ld.Dataset.from_arrays(p4s={}, scalars={}, weights=[1.0])
     model = ld.Model(ld.parameter('rate', initial=20.0, bounds=(0.0, None)))
     return ld.Likelihood([ld.ExtendedNLL(model, data=data, accepted_mc=accepted, name='rate'), *constraints])
+
+
+def fit_local(likelihood: ld.Likelihood) -> ld.FitResult:
+    result = likelihood.fit()
+    assert isinstance(result, ld.FitResult)
+    return result
 
 
 def test_gaussian_prior_and_auxiliary_measurement_have_distinct_information_criteria():
@@ -81,8 +88,8 @@ def test_gaussian_prior_and_auxiliary_measurement_have_distinct_information_crit
 
     assert mixed.value(point) == pytest.approx(event_value + 2 * gaussian)
 
-    prior_fit = prior.fit()
-    auxiliary_fit = auxiliary.fit()
+    prior_fit = fit_local(prior)
+    auxiliary_fit = fit_local(auxiliary)
     assert prior_fit.converged
     assert auxiliary_fit.converged
     np.testing.assert_allclose(prior_fit.values, auxiliary_fit.values)
@@ -90,7 +97,7 @@ def test_gaussian_prior_and_auxiliary_measurement_have_distinct_information_crit
 
     prior_criteria = prior_fit.information_criteria
     auxiliary_criteria = auxiliary_fit.information_criteria
-    bare_criteria = bare.fit().information_criteria
+    bare_criteria = fit_local(bare).information_criteria
     assert prior_criteria is not None
     assert auxiliary_criteria is not None
     assert bare_criteria is not None
@@ -102,7 +109,7 @@ def test_gaussian_prior_and_auxiliary_measurement_have_distinct_information_crit
     assert auxiliary_fit.aic == pytest.approx(auxiliary_fit.objective + 2)
     assert auxiliary_fit.bic == pytest.approx(auxiliary_fit.objective + np.log(auxiliary_criteria.n_observations))
 
-    mixed_fit = mixed.fit()
+    mixed_fit = fit_local(mixed)
     mixed_criteria = mixed_fit.information_criteria
     assert mixed_criteria is not None
     assert mixed_criteria.data_objective == pytest.approx(auxiliary.value(mixed_fit.values))
@@ -146,7 +153,7 @@ def test_joint_eventwise_and_binned_gaussian_fit(slope_name: str):
         event_only.bootstrap(seed=41).value([20.0]) + binned_value
     )
 
-    fit = joint.fit()
+    fit = fit_local(joint)
     assert fit.converged
     assert set(fit.parameter_names) == set(initial)
     criteria = fit.information_criteria
@@ -189,6 +196,7 @@ def test_gaussian_term_requires_a_parameter_defined_in_the_likelihood():
 def test_poisson_rate_fit_keeps_physical_covariance():
     likelihood = poisson_rate_target()
     fit = likelihood.fit(terminators=[ld.ganesh.MaxSteps(100)])
+    assert isinstance(fit, ld.FitResult)
     np.testing.assert_allclose(fit.values, [25.0], rtol=1e-4)
     assert fit.objective == pytest.approx(likelihood.value(fit.values))
     # Q(rate) = 2(rate - N log(rate)); Var(rate) = 2 / Q'' = N.
@@ -196,7 +204,9 @@ def test_poisson_rate_fit_keeps_physical_covariance():
     assert fit.standard_errors is not None
     np.testing.assert_allclose(fit.covariance, [[25.0]], rtol=1e-3)
     np.testing.assert_allclose(fit.standard_errors, [5.0], rtol=1e-3)
-    np.testing.assert_allclose(fit.covariance, 2.0 * fit.raw.covariance)
+    raw_covariance = fit.raw.covariance
+    assert raw_covariance is not None
+    np.testing.assert_allclose(fit.covariance, 2.0 * raw_covariance)
 
 
 @pytest.mark.parametrize('sampler', ['AIES', 'ESS'])
