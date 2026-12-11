@@ -13,6 +13,8 @@ pub use bounded::{
     BoundedSearchOptions, minimize_bounded, minimize_bounded_with_checkpoint,
     minimize_bounded_with_options,
 };
+mod least_squares;
+pub use least_squares::LeastSquaresFitProblem;
 
 use std::{
     iter::Sum,
