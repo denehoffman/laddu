@@ -21,6 +21,7 @@ laddu-compile.workspace = true
 laddu-data.workspace = true
 laddu-expr.workspace = true
 laddu-runtime.workspace = true
+maryada.workspace = true
 mpi = { workspace = true, optional = true }
 num.workspace = true
 rayon.workspace = true

@@ -2,7 +2,7 @@ use laddu_expr::{BinaryOp, UnaryOp};
 use laddu_kernel::ir::{KernelInstruction, KernelValueId};
 use num::complex::Complex64;
 
-use super::ReverseState;
+use super::{ReverseState, ScalarInstruction};
 use crate::AutodiffResult;
 
 impl ReverseState<'_> {
@@ -10,6 +10,16 @@ impl ReverseState<'_> {
         &mut self,
         instruction: KernelInstruction,
     ) -> AutodiffResult<KernelValueId> {
+        if let Some(cache) = &mut self.shared
+            && let Some(key) = ScalarInstruction::key(&instruction)
+        {
+            if let Some(&existing) = cache.get(&key) {
+                return Ok(existing);
+            }
+            let id = self.builder.push(instruction)?;
+            cache.insert(key, id);
+            return Ok(id);
+        }
         self.builder.push(instruction).map_err(Into::into)
     }
 
