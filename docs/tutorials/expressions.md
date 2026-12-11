@@ -236,7 +236,7 @@ beam_axis = production.vec3("gamma")
 helicity_axis = production.vec3("X")
 normal = beam_axis.cross(helicity_axis)
 
-theta = decay.theta("ks1", z_axis=helicity_axis, y_hint=normal)
+theta = decay.theta("ks1", z_axis=helicity_axis)
 phi = decay.phi("ks1", z_axis=helicity_axis, y_hint=normal)
 
 angular = ld.WignerD(ld.J(2), ld.M(0), ld.M(0)).D(

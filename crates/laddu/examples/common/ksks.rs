@@ -178,9 +178,9 @@ fn sequential_wave(
     let beam_axis = production.vec3("gamma")?;
     let helicity_axis = production.vec3("X")?;
     let production_normal = beam_axis.cross(&helicity_axis);
-    let production_theta = production.theta("X", beam_axis.clone(), Vec3::y())?;
+    let production_theta = production.theta("X", beam_axis.clone())?;
     let production_phi = production.phi("X", beam_axis, Vec3::y())?;
-    let decay_theta = decay.theta("ks1", helicity_axis.clone(), production_normal.clone())?;
+    let decay_theta = decay.theta("ks1", helicity_axis.clone())?;
     let decay_phi = decay.phi("ks1", helicity_axis, production_normal)?;
     let resonance_spin = resonance.spin()?;
     let photon_spin = channel.particle("gamma")?.spin()?;

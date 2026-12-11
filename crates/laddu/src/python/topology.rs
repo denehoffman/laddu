@@ -361,12 +361,11 @@ impl PyVertexFrame {
 
     /// Return the polar-angle expression for an edge.
     ///
-    /// ``z_axis`` defines the polar axis and ``y_hint`` fixes the azimuthal
-    /// orientation after orthogonalization.
-    #[pyo3(signature = (edge, *, z_axis, y_hint))]
-    fn theta(&self, edge: &str, z_axis: &PyVec3, y_hint: &PyVec3) -> PyResult<PyExpr> {
+    /// ``z_axis`` defines the polar axis.
+    #[pyo3(signature = (edge, *, z_axis))]
+    fn theta(&self, edge: &str, z_axis: &PyVec3) -> PyResult<PyExpr> {
         self.view()?
-            .theta(edge, z_axis.inner.clone(), y_hint.inner.clone())
+            .theta(edge, z_axis.inner.clone())
             .map(PyExpr::from)
             .map_err(to_py_err)
     }
