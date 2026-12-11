@@ -4,6 +4,7 @@ use laddu_expr::{Expr, ExprNode, ExprShape, atan2, complex};
 use num::complex::Complex64;
 use serde::{Deserialize, Serialize};
 
+use super::is_real_scalar;
 use crate::{
     LadduPhysicsError, LadduPhysicsResult,
     quantum::{L, M},
@@ -196,6 +197,8 @@ pub fn rho(
 }
 
 /// Construct the Chew-Mandelstam function for a two-body channel.
+///
+/// Real-valued invariant-mass-squared expressions use the upper rim $`s + i0`$.
 pub fn chew_mandelstam(s: impl Into<Expr>, mass1: impl Into<Expr>, mass2: impl Into<Expr>) -> Expr {
     let s = s.into();
     let mass1 = mass1.into();
@@ -208,9 +211,12 @@ pub fn chew_mandelstam(s: impl Into<Expr>, mass1: impl Into<Expr>, mass2: impl I
     // With the two physical-sheet roots the log argument is (a + b)/(a - b),
     // or -(a + b)^2/(4 m1 m2). Evaluate its log without forming a negative
     // real argument whose signed zero can change during expression lowering.
-    // The angle sum is +π on the upper rim and -π in the lower half-plane.
-    let im_s = s.imag();
-    let cut_angle = atan2(&im_s, -1.0) + atan2(&im_s, 1.0);
+    let cut_angle = if is_real_scalar(&s) {
+        Expr::from(PI)
+    } else {
+        let im_s = s.imag();
+        atan2(&im_s, -1.0) + atan2(&im_s, 1.0)
+    };
     let log_ratio =
         2.0 * (&a + &b).clog() - (4.0 * &mass1 * &mass2).clog() - complex(0.0, cut_angle);
     let rho = &a * &b / s;
@@ -357,7 +363,10 @@ mod test {
     use approx::assert_relative_eq;
     use laddu_compile::{CompileOptions, CompiledModel};
     use laddu_expr::{parameters::Parameter, vector};
-    use laddu_runtime::CpuBackend;
+    use laddu_runtime::{
+        CpuBackend,
+        interval::{EnclosureOps, Interval, IntervalModel, IntervalOps},
+    };
     use num::complex::Complex64;
 
     use super::*;
@@ -413,6 +422,18 @@ mod test {
             let expected = rho * ((rho + 1.0) / (rho - 1.0)).ln() / PI;
             assert_complex_relative_eq(evaluate(chew_mandelstam(s, 0.5, 0.5)), expected, EPS);
         }
+    }
+
+    #[test]
+    fn chew_mandelstam_bounds_select_the_upper_rim_for_real_s() {
+        let s = laddu_expr::event_scalar("s");
+        let expression = chew_mandelstam(s, 0.585, 0.61);
+        let model = CompiledModel::from_expr(&expression).unwrap();
+        let bounds = IntervalModel::prepare(&model)
+            .unwrap()
+            .bounds(&[], &[Interval::new(1.44, 1.45)])
+            .unwrap();
+        assert!(bounds.im.sup() < 0.0, "{}", bounds.im);
     }
 
     fn p4(px: f64, py: f64, pz: f64, e: f64) -> crate::vectors::Vec4 {

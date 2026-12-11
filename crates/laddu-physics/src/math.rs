@@ -1,10 +1,21 @@
 //! Special functions and numerical helpers used across amplitudes and variables.
 
+use laddu_expr::{Expr, ValueKind};
+
 mod functions;
 mod wigner;
 
 pub use functions::*;
 pub use wigner::*;
+
+pub(crate) fn is_real_scalar(value: &Expr) -> bool {
+    let graph = value.to_graph();
+    let mut semantics = Vec::with_capacity(graph.nodes().len());
+    for node in graph.nodes() {
+        semantics.push(node.semantics(&semantics));
+    }
+    semantics[graph.root().index()].value_kind == ValueKind::Real
+}
 
 /// Evaluate a literal Clebsch-Gordan coefficient.
 ///
