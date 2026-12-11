@@ -603,8 +603,11 @@ fn binary(
             ComplexBounds::new(lhs.re / rhs.re, lhs.im / rhs.re)
         }
         BinaryOp::Div => lhs / rhs,
-        BinaryOp::Atan2 if lhs.re.contains(0.0) && rhs.re.contains(0.0) => {
-            return Err(("Atan2", "both real arguments may be zero".into()));
+        BinaryOp::Atan2 if lhs.re.contains(0.0) && rhs.re.inf() <= 0.0 => {
+            // Real intervals lose the sign of zero. With y = ±0 and a
+            // negative x (including -0), the point evaluator can return ±π.
+            let pi = std::f64::consts::PI.next_up();
+            real(Interval::new(-pi, pi))
         }
         BinaryOp::Atan2 => real(lhs.re.atan2(rhs.re)),
     })

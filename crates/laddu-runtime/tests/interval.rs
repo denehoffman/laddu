@@ -16,7 +16,7 @@ use laddu_runtime::{
     CpuBackend,
     interval::{
         ComplexBounds, EnclosureOps, EventInput, Interval, IntervalError, IntervalModel,
-        IntervalOps,
+        IntervalOps, PreparedIntervalDataset,
     },
 };
 use num::complex::Complex64;
@@ -77,6 +77,94 @@ fn scalar_operations_enclose_analytic_values() {
         .bounds(&[Interval::new(0.0, 1000.0)], &[])
         .unwrap();
     assert_eq!(wide.re.bounds(), (1.0, f64::INFINITY));
+}
+
+#[test]
+fn atan2_bounds_enclose_signed_zero_point_values() {
+    let expression = atan2(event_scalar("y"), event_scalar("x"));
+    let model = CompiledModel::from_expr(&expression).unwrap();
+    let schema = Arc::new(Schema::new(std::iter::empty::<&str>(), ["y", "x"], false).unwrap());
+    let pi = std::f64::consts::PI;
+    let rows = [
+        ([0.0, -1.0], pi),
+        ([-0.0, -1.0], -pi),
+        ([0.0, -0.0], pi),
+        ([-0.0, -0.0], -pi),
+        ([0.0, 0.0], 0.0),
+        ([-0.0, 0.0], -0.0),
+        ([-0.0, 1.0], -0.0),
+    ];
+    let batch = EventBatch::from_events(
+        schema,
+        rows.map(|(scalars, _)| OwnedEvent::new(vec![], scalars.to_vec())),
+    )
+    .unwrap();
+    let points = CpuBackend
+        .prepare(&model)
+        .evaluate_batch(&model.params().default_values(), &batch)
+        .unwrap();
+    let bounds = IntervalModel::prepare(&model)
+        .unwrap()
+        .bounds_batch(&[], &batch)
+        .unwrap();
+    for ((point, bound), (_, expected)) in points.into_iter().zip(bounds).zip(rows) {
+        assert_eq!(point.re.to_bits(), expected.to_bits());
+        assert_contains(bound, expected, 0.0);
+    }
+}
+
+#[test]
+fn atan2_bounds_widen_only_when_the_signed_zero_branch_is_possible() {
+    let expression = atan2(event_scalar("y"), event_scalar("x"));
+    let model = prepare(&expression);
+    let pi = std::f64::consts::PI;
+    for (y, x) in [
+        (Interval::ZERO, Interval::new(-2.0, -1.0)),
+        (Interval::new(0.0, 1.0), Interval::new(-2.0, -1.0)),
+        (Interval::new(0.0, 1.0), Interval::new(0.0, 1.0)),
+    ] {
+        let angle = model.bounds(&[], &[y, x]).unwrap();
+        assert_eq!(angle.re.bounds(), (-pi.next_up(), pi.next_up()));
+        assert_eq!(angle.im.bounds(), (0.0, 0.0));
+    }
+    for (y, x) in [
+        (Interval::ZERO, Interval::new(1.0, 2.0)),
+        (Interval::new(1.0, 2.0), Interval::ZERO),
+        (Interval::new(-2.0, -1.0), Interval::new(-2.0, -1.0)),
+    ] {
+        let angle = model.bounds(&[], &[y, x]).unwrap();
+        assert_eq!(angle.re.bounds(), y.atan2(x).bounds());
+    }
+}
+
+#[test]
+fn atan2_primal_encloses_the_origin_without_certifying_derivatives_there() {
+    let expression = atan2(event_scalar("y"), parameter!("x"));
+    let model = Arc::new(prepare(&expression));
+    let schema = Arc::new(Schema::new(std::iter::empty::<&str>(), ["y"], false).unwrap());
+    let batch = EventBatch::from_events(schema, [OwnedEvent::new(vec![], vec![0.0])]).unwrap();
+    let prepared = PreparedIntervalDataset::prepare(model, &Dataset::from_batch(batch)).unwrap();
+
+    for x in [Interval::new(-2.0, -1.0), Interval::new(0.0, 2.0)] {
+        let rows = prepared.bounds_with_hessian(&[x]).unwrap();
+        assert_contains(rows[0].value, std::f64::consts::PI, 0.0);
+        assert_contains(rows[0].value, -std::f64::consts::PI, 0.0);
+        assert!(rows[0].real_gradient.is_none());
+        assert!(rows[0].real_hessian.is_none());
+    }
+
+    let rows = prepared
+        .bounds_with_hessian(&[Interval::new(1.0, 2.0)])
+        .unwrap();
+    assert_eq!(rows[0].value.re.bounds(), (0.0, 0.0));
+    assert_eq!(
+        rows[0].real_gradient.as_ref().unwrap()[0].bounds(),
+        (0.0, 0.0)
+    );
+    assert_eq!(
+        rows[0].real_hessian.as_ref().unwrap()[0].bounds(),
+        (0.0, 0.0)
+    );
 }
 
 #[test]
@@ -165,12 +253,9 @@ fn detects_unresolved_domains_before_source_operations_can_be_cancelled() {
         0.0,
     );
 
-    for (expression, expected_operation) in [
-        (x.log(), "Log"),
-        (x.clog(), "Clog"),
-        (x.powi(-1), "PowI"),
-        (atan2(&x, &x), "Atan2"),
-    ] {
+    for (expression, expected_operation) in
+        [(x.log(), "Log"), (x.clog(), "Clog"), (x.powi(-1), "PowI")]
+    {
         assert!(
             matches!(prepare(&expression).bounds(&[Interval::new(-1.0, 1.0)], &[]),
             Err(IntervalError::Unresolved { operation, .. }) if operation == expected_operation)
