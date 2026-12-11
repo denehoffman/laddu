@@ -1,5 +1,37 @@
 # Changelog
 
+## [0.33.0](https://github.com/denehoffman/laddu/compare/v0.32.0...v0.33.0) (2026-12-11)
+
+
+### ⚠ BREAKING CHANGES
+
+* **python:** Replace Likelihood.fit_stochastic(fraction=...) with Likelihood.fit(batch_fraction=...) and FitResult.raw_ganesh_summary with FitResult.raw. FitError has a new EvaluationLimit variant.
+* **fit:** LikelihoodError has a new UnsupportedResidualTerm variant.
+* **fit:** FitError has new variants for likelihood bounds and certified optimizer errors.
+* **deps:** laddu::fit::ganesh now re-exports ganesh 0.32.0. Downstream callers using ganesh types directly should align their dependency version.
+* **amplitudes:** solve coupled-channel amplitudes in pole space
+
+### Features
+
+* Add interval model evaluation ([06afa7a](https://github.com/denehoffman/laddu/commit/06afa7adbdb6e609a57266e004b6a1375d0221f3))
+* **amplitudes:** Solve coupled-channel amplitudes in pole space ([6839a57](https://github.com/denehoffman/laddu/commit/6839a5794147113a33e782ec052d8cc529a36834))
+* **fit:** Add least-squares likelihood adapters ([105f3cf](https://github.com/denehoffman/laddu/commit/105f3cf35f36270ccf5d41ca986d01191d6b073d))
+* **fit:** Add resumable certified likelihood fits ([b61b1cc](https://github.com/denehoffman/laddu/commit/b61b1cc40a545449ab38d6a6c21acc09dc7c8e39))
+* **generation:** Certify model-weight envelopes and rejection decisions ([2dd914a](https://github.com/denehoffman/laddu/commit/2dd914acc972f115e790715c6a808f47e19902b5))
+* **interval:** Enclose likelihood values and derivatives ([0b38c80](https://github.com/denehoffman/laddu/commit/0b38c80336c795a8c76d83de7070a73d558a1c4f))
+* **python:** Unify likelihood fitting and sampling ([1144973](https://github.com/denehoffman/laddu/commit/114497390254776c8a4984670cf3af1bfaca0904))
+
+
+### Bug Fixes
+
+* **ci:** Resolve CodeQL and Python type-check failures ([816d3e8](https://github.com/denehoffman/laddu/commit/816d3e87c4b4f51516503a368c5c7b0169795770))
+* Preserve complex branches through channel thresholds ([bf34258](https://github.com/denehoffman/laddu/commit/bf34258a7abb6a2fe1246dfe27b534b2f87c3dcd))
+
+
+### Miscellaneous Chores
+
+* **deps:** Upgrade ganesh to 0.32.0 ([0b56e94](https://github.com/denehoffman/laddu/commit/0b56e94f36bb878856fe717496b9e083f9cb89e2))
+
 ## [0.32.0](https://github.com/denehoffman/laddu/compare/v0.31.0...v0.32.0) (2026-12-08)
 
 
