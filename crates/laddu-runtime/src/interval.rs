@@ -547,24 +547,32 @@ fn unary(op: UnaryOp, value: ComplexBounds) -> Result<ComplexBounds, (&'static s
         UnaryOp::Imag => real(value.im),
         UnaryOp::Conj => value.conj(),
         UnaryOp::NormSqr => real(value.norm_sqr()),
-        UnaryOp::Sqrt if on_real_axis => {
+        UnaryOp::Sqrt if value.re.inf() < 0.0 => {
+            return Err(("Sqrt", "the argument may be negative".into()));
+        }
+        UnaryOp::Sqrt => real(value.re.sqrt()),
+        UnaryOp::ComplexSqrt if on_real_axis => {
             let (lo, hi) = value.re.bounds();
             ComplexBounds::new(
                 Interval::new(lo.max(0.0), hi.max(0.0)).sqrt(),
                 Interval::new((-hi).max(0.0), (-lo).max(0.0)).sqrt(),
             )
         }
-        UnaryOp::Sqrt => {
+        UnaryOp::ComplexSqrt => {
             // The argument encloses the angles of the nonzero members. At
             // zero the radius vanishes, so the same box also includes sqrt(0).
             let half_arg = value.arg() * 0.5;
             ComplexBounds::from_polar(value.abs().sqrt(), half_arg)
         }
-        UnaryOp::Log if includes_zero(value) => {
-            return Err(("Log", "the argument may be zero".into()));
+        UnaryOp::Log if value.re.inf() <= 0.0 => {
+            return Err(("Log", "the argument may be nonpositive".into()));
         }
-        UnaryOp::Log if on_real_axis && value.re.inf() > 0.0 => real(value.re.log()),
-        UnaryOp::Log => value.log(),
+        UnaryOp::Log => real(value.re.log()),
+        UnaryOp::ComplexLog if includes_zero(value) => {
+            return Err(("Clog", "the argument may be zero".into()));
+        }
+        UnaryOp::ComplexLog if on_real_axis && value.re.inf() > 0.0 => real(value.re.log()),
+        UnaryOp::ComplexLog => value.log(),
         UnaryOp::Exp if on_real_axis => real(value.re.exp()),
         UnaryOp::Exp => value.exp(),
         UnaryOp::Sin if on_real_axis => real(value.re.sin()),

@@ -254,7 +254,8 @@ impl Analysis<Term> for CasAnalysis {
                     ..
                 }
                 | ExprNode::Unary {
-                    op: UnaryOp::Log, ..
+                    op: UnaryOp::ComplexLog | UnaryOp::Log | UnaryOp::Sqrt,
+                    ..
                 }
                 | ExprNode::Component { .. }
                 | ExprNode::MatrixElement { .. }

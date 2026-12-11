@@ -111,26 +111,26 @@ fn variadic_arithmetic_in_a_source_graph() {
 fn principal_functions_enclose_the_cut_and_zero() {
     let x = Expr::from(parameter!("x"));
     let y = Expr::from(parameter!("y"));
-    let value = prepare(&x.sqrt())
+    let value = prepare(&x.csqrt())
         .bounds(&[Interval::new(-4.0, 9.0)], &[])
         .unwrap();
     assert_eq!(value.re.bounds(), (0.0, 3.0));
     assert_eq!(value.im.bounds(), (0.0, 2.0));
-    let value = prepare(&x.log())
+    let value = prepare(&x.clog())
         .bounds(&[Interval::from(-2.0)], &[])
         .unwrap();
     assert_contains(value, std::f64::consts::LN_2, std::f64::consts::PI);
 
     let z = complex(&x, &y);
     let mut inputs = [Interval::from(-4.0), Interval::new(-0.125, 0.0)];
-    let value = prepare(&z.sqrt()).bounds(&inputs, &[]).unwrap();
+    let value = prepare(&z.csqrt()).bounds(&inputs, &[]).unwrap();
     assert_contains(value, 0.0, 2.0);
     assert!(value.im.contains(-2.0));
-    let value = prepare(&z.log()).bounds(&inputs, &[]).unwrap();
+    let value = prepare(&z.clog()).bounds(&inputs, &[]).unwrap();
     assert!(value.im.contains(std::f64::consts::PI));
     assert!(value.im.contains(-std::f64::consts::PI));
     inputs[0] = Interval::new(-1.0, 1.0);
-    let value = prepare(&z.sqrt()).bounds(&inputs, &[]).unwrap();
+    let value = prepare(&z.csqrt()).bounds(&inputs, &[]).unwrap();
     assert_contains(value, 0.0, 0.0);
     assert_contains(value, 1.0, 0.0);
 }
@@ -167,6 +167,7 @@ fn detects_unresolved_domains_before_source_operations_can_be_cancelled() {
 
     for (expression, expected_operation) in [
         (x.log(), "Log"),
+        (x.clog(), "Clog"),
         (x.powi(-1), "PowI"),
         (atan2(&x, &x), "Atan2"),
     ] {

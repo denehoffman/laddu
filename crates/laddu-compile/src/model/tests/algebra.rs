@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn constant_folding_preserves_signed_zero_across_branch_cuts() {
-    let expression = (Expr::from(Complex64::new(-1.0, -0.0)) * 1.0).sqrt();
+    let expression = (Expr::from(Complex64::new(-1.0, -0.0)) * 1.0).csqrt();
     let compiled = CompiledModel::from_expr(&expression).unwrap();
 
     assert!(matches!(

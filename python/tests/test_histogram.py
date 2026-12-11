@@ -90,6 +90,38 @@ class HistogramTests(unittest.TestCase):
         assert custom_only.counts == [1.0, 5.0]
         assert custom_only.squared_weight_constituents() == ([1.0, 13.0], 0.0, 16.0)
 
+    def test_dataset_histogram_accepts_polar_cosines_in_lab_and_rest_frames(self) -> None:
+        dataset = ld.Dataset.from_arrays(
+            p4s={
+                'a': np.array([[2.0, 1.0, 0.0, 1.0], [2.0, 1.0, 0.0, -1.0]]),
+                'parent': np.array([[4.0, 0.0, 0.0, 1.0], [4.0, 0.0, 0.0, 1.0]]),
+            },
+            scalars={},
+        )
+        channel = ld.Channel(
+            'decay',
+            edges=[ld.Edge('parent', p4='parent'), ld.Edge('a', p4='a'), ld.Edge('b')],
+            vertices=[ld.Vertex('decay', incoming=['parent'], outgoing=['a', 'b'])],
+        )
+        lab = ld.Vec3.event('a').costheta()
+        rest = channel.vertex('decay').costheta('a', z_axis=ld.Vec3.z(), y_hint=ld.Vec3.y())
+        for angle in [lab, rest]:
+            assert dataset.histogram(angle, bin_edges=[-1.0, 0.0, 1.0]).counts == [1.0, 1.0]
+
+    def test_real_kinematic_magnitude_and_energy_keep_complex_mass_available(self) -> None:
+        dataset = ld.Dataset.from_arrays(p4s={'a': np.array([[1.0, 3.0, 0.0, 0.0]])}, scalars={})
+        p4 = ld.Vec4.event('a')
+        momentum = ld.Vec3.event('a')
+        assert dataset.histogram(momentum.mag(), bin_edges=[0.0, 4.0]).counts == [1.0]
+        assert dataset.histogram(momentum.with_mass(4.0).e, bin_edges=[4.0, 6.0]).counts == [1.0]
+        np.testing.assert_allclose(dataset.evaluate(p4.mass()), [np.sqrt(8.0) * 1j])
+        np.testing.assert_allclose(ld.Model(ld.Vec3(ld.complex(0.0, 2.0), 0.0, 0.0).mag()).evaluate(), 2j)
+
+    def test_dataset_histogram_accepts_real_logarithms(self) -> None:
+        dataset = ld.Dataset.from_arrays(p4s={}, scalars={'x': [1.0, 2.0]})
+        histogram = dataset.histogram(ld.scalar('x').log(), bin_edges=[-0.5, 0.5, 1.0])
+        assert histogram.counts == [1.0, 1.0]
+
     def test_dataset_histogram_matches_streaming_batches_and_selected_views(self) -> None:
         def batches(**_plan: int | None):
             yield {

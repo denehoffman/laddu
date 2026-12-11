@@ -315,7 +315,7 @@ impl BranchCheck {
             .filter(|(_, dynamic)| *dynamic)
             .filter_map(|(node, _)| match node.instruction {
                 KernelInstruction::Unary {
-                    op: UnaryOp::Sqrt | UnaryOp::Log,
+                    op: UnaryOp::ComplexSqrt | UnaryOp::Sqrt | UnaryOp::ComplexLog | UnaryOp::Log,
                     input,
                 } => Some(Self::NegativeRealAxis(input)),
                 KernelInstruction::Binary {
@@ -353,7 +353,8 @@ mod tests {
     #[test]
     fn cached_parallel_rows_preserve_bounds_and_enclose_derivatives() {
         let x = Expr::from(parameter!("x", initial: 1.0));
-        let expression = (event_scalar("e") * event_scalar("e") + x).log();
+        let argument = event_scalar("e") * event_scalar("e") + x;
+        let expression = argument.log();
         let model = Arc::new(
             IntervalModel::prepare(&CompiledModel::from_expr(&expression).unwrap()).unwrap(),
         );
@@ -379,7 +380,19 @@ mod tests {
             assert!(grad.inf() <= 1.0 / (event * event + 2.0));
             assert!(grad.sup() >= 1.0 / (event * event + 1.0));
         }
-        let cut = prepared.bounds(&[Interval::new(-2.0, -1.5)], true).unwrap();
+        let negative = [Interval::new(-2.0, -1.5)];
+        assert!(matches!(
+            prepared.bounds(&negative, true),
+            Err(IntervalError::Unresolved {
+                operation: "Log",
+                ..
+            })
+        ));
+        let complex_model = Arc::new(
+            IntervalModel::prepare(&CompiledModel::from_expr(&argument.clog()).unwrap()).unwrap(),
+        );
+        let prepared_complex = PreparedIntervalDataset::prepare(complex_model, &dataset).unwrap();
+        let cut = prepared_complex.bounds(&negative, true).unwrap();
         assert!(cut.iter().all(|row| row.real_gradient.is_none()));
     }
 

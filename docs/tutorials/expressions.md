@@ -117,6 +117,18 @@ values. Both positional `model.evaluate(dataset, ...)` and keyword
 `model.evaluate(dataset=dataset, ...)` calls remain supported, as do the
 corresponding `value_and_gradient` calls.
 
+`expr.sqrt()` takes the square root of a real expression. Negative values produce
+`NaN` in point evaluation, and interval evaluation reports an unresolved domain
+if the input box can include negative values. Use `expr.csqrt()` for the principal
+complex square root, for example when continuing a line shape below threshold.
+`expr.log()` takes the natural logarithm of a positive real expression. At a point,
+a negative input produces `NaN` and zero produces negative infinity. A box
+that includes zero or negative values has an unresolved real logarithm. Use
+`expr.clog()` to continue the logarithm into the complex plane.
+In JSON expressions saved before this split, migrate the `Sqrt` and `Log`
+operation tags to `ComplexSqrt` and `ComplexLog`. The `Sqrt` and `Log` tags
+now denote the real operations.
+
 ### Symbolic linear algebra
 
 ```python

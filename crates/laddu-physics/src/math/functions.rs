@@ -95,7 +95,7 @@ fn normalized_legendre_pos_m(l: usize, m: usize, x: Expr) -> Expr {
     let mut p_min_2 = if m == 0 {
         diagonal.into()
     } else {
-        diagonal * (1.0 - x.powi(2)).sqrt().powi(m as i32)
+        diagonal * (1.0 - x.powi(2)).csqrt().powi(m as i32)
     };
     if l == m {
         return p_min_2;
@@ -176,7 +176,7 @@ pub fn q(s: impl Into<Expr>, mass1: impl Into<Expr>, mass2: impl Into<Expr>, she
     let m2 = mass2.into();
     let sp = (&m1 + &m2).powi(2);
     let sm = (m1 - m2).powi(2);
-    let q_phys = ((&s - sp) * (&s - sm)).sqrt() / (2.0 * s.sqrt());
+    let q_phys = ((&s - sp) * (&s - sm)).csqrt() / (2.0 * s.csqrt());
 
     match sheet {
         Sheet::Physical => q_phys,
@@ -192,7 +192,7 @@ pub fn rho(
     sheet: Sheet,
 ) -> Expr {
     let s = s.into();
-    2.0 * q(s.clone(), mass1, mass2, sheet) / s.sqrt()
+    2.0 * q(s.clone(), mass1, mass2, sheet) / s.csqrt()
 }
 
 /// Construct the Chew-Mandelstam function for a two-body channel.
@@ -203,17 +203,19 @@ pub fn chew_mandelstam(s: impl Into<Expr>, mass1: impl Into<Expr>, mass2: impl I
     let above_threshold = &s - (&mass1 + &mass2).powi(2);
     let above_pseudothreshold = &s - (&mass1 - &mass2).powi(2);
     let chi_plus = &above_threshold / &s;
-    let a = above_threshold.sqrt();
-    let b = above_pseudothreshold.sqrt();
+    let a = above_threshold.csqrt();
+    let b = above_pseudothreshold.csqrt();
     // With the two physical-sheet roots the log argument is (a + b)/(a - b),
     // or -(a + b)^2/(4 m1 m2). Evaluate its log without forming a negative
     // real argument whose signed zero can change during expression lowering.
     // The angle sum is +π on the upper rim and -π in the lower half-plane.
     let im_s = s.imag();
     let cut_angle = atan2(&im_s, -1.0) + atan2(&im_s, 1.0);
-    let log_ratio = 2.0 * (&a + &b).log() - (4.0 * &mass1 * &mass2).log() - complex(0.0, cut_angle);
+    let log_ratio =
+        2.0 * (&a + &b).clog() - (4.0 * &mass1 * &mass2).clog() - complex(0.0, cut_angle);
     let rho = &a * &b / s;
-    (rho * log_ratio - &chi_plus * ((&mass2 - &mass1) / (&mass1 + &mass2)) * (&mass2 / mass1).log())
+    (rho * log_ratio
+        - &chi_plus * ((&mass2 - &mass1) / (&mass1 + &mass2)) * (&mass2 / mass1).clog())
         / PI
 }
 
@@ -345,7 +347,7 @@ fn blatt_weisskopf_polynomial_expr(z: Expr, l: L) -> Expr {
         }
     };
 
-    value.sqrt()
+    value.csqrt()
 }
 
 #[cfg(test)]

@@ -319,13 +319,15 @@ impl<'a> ReverseDerivativeWorkspace<'a> {
                     },
                 )
             }
-            UnaryOp::Sqrt => {
+            UnaryOp::ComplexSqrt | UnaryOp::Sqrt => {
                 self.accumulate_analytic_scalar(input, adjoint, 1.0 / (2.0 * output_value))
             }
             UnaryOp::Exp => self.accumulate_analytic_scalar(input, adjoint, output_value),
             UnaryOp::Sin => self.accumulate_analytic_scalar(input, adjoint, input_value.cos()),
             UnaryOp::Cos => self.accumulate_analytic_scalar(input, adjoint, -input_value.sin()),
-            UnaryOp::Log => self.accumulate_analytic_scalar(input, adjoint, 1.0 / input_value),
+            UnaryOp::ComplexLog | UnaryOp::Log => {
+                self.accumulate_analytic_scalar(input, adjoint, 1.0 / input_value)
+            }
             UnaryOp::PowI(power) => {
                 let derivative = if power == 0 {
                     Complex64::ZERO

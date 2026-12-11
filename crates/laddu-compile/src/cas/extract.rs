@@ -295,7 +295,9 @@ impl CostFunction<Term> for TreeCost<'_> {
     {
         let local = match node.head {
             Head::Source(_) | Head::Real(_) | Head::Complex(_, _) => 1,
-            Head::Unary(UnaryOp::Exp | UnaryOp::Sin | UnaryOp::Cos | UnaryOp::Log) => 20,
+            Head::Unary(
+                UnaryOp::Exp | UnaryOp::Sin | UnaryOp::Cos | UnaryOp::ComplexLog | UnaryOp::Log,
+            ) => 20,
             Head::MatMul | Head::MatVec | Head::Dot | Head::Solve => 50,
             _ => 2,
         };
@@ -322,8 +324,10 @@ fn greedy(cas: &Cas, root: Id, normalization: bool) -> RecExpr<Term> {
 fn node_operation(node: &Term) -> f64 {
     match node.head {
         Head::Source(_) | Head::Real(_) | Head::Complex(_, _) => 0.0,
-        Head::Unary(UnaryOp::Exp | UnaryOp::Sin | UnaryOp::Cos | UnaryOp::Log) => 20.0,
-        Head::Unary(UnaryOp::Sqrt) => 8.0,
+        Head::Unary(
+            UnaryOp::Exp | UnaryOp::Sin | UnaryOp::Cos | UnaryOp::ComplexLog | UnaryOp::Log,
+        ) => 20.0,
+        Head::Unary(UnaryOp::ComplexSqrt | UnaryOp::Sqrt) => 8.0,
         Head::Unary(UnaryOp::NormSqr) => 4.0,
         Head::Unary(UnaryOp::PowI(power)) => match power.unsigned_abs() {
             0 | 1 => 0.0,

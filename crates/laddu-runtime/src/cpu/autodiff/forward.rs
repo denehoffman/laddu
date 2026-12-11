@@ -67,11 +67,11 @@ impl<'a> DerivativeWorkspace<'a> {
                     UnaryOp::NormSqr => {
                         Complex64::from(2.0 * (input_value.conj() * input_tangent).re)
                     }
-                    UnaryOp::Sqrt => input_tangent / (2.0 * output_value),
+                    UnaryOp::ComplexSqrt | UnaryOp::Sqrt => input_tangent / (2.0 * output_value),
                     UnaryOp::Exp => output_value * input_tangent,
                     UnaryOp::Sin => input_value.cos() * input_tangent,
                     UnaryOp::Cos => -input_value.sin() * input_tangent,
-                    UnaryOp::Log => input_tangent / input_value,
+                    UnaryOp::ComplexLog | UnaryOp::Log => input_tangent / input_value,
                     UnaryOp::PowI(power) => {
                         if power == 0 {
                             Complex64::ZERO

@@ -26,7 +26,7 @@ impl ReverseState<'_> {
                 let derivative = self.mul(two, input)?;
                 self.mul(adjoint, derivative)?
             }
-            UnaryOp::Sqrt => {
+            UnaryOp::ComplexSqrt | UnaryOp::Sqrt => {
                 let two = self.real(2.0)?;
                 let denominator = self.mul(two, output)?;
                 let one = self.real(1.0)?;
@@ -43,7 +43,7 @@ impl ReverseState<'_> {
                 let derivative = self.unary(UnaryOp::Neg, sine)?;
                 self.mul_conj(adjoint, derivative)?
             }
-            UnaryOp::Log => {
+            UnaryOp::ComplexLog | UnaryOp::Log => {
                 let one = self.real(1.0)?;
                 let derivative = self.binary(BinaryOp::Div, one, input)?;
                 self.mul_conj(adjoint, derivative)?

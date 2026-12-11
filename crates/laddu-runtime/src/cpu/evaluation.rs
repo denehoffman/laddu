@@ -1526,7 +1526,7 @@ pub(super) fn evaluate_scalar_cache_block(
                                 UnaryOp::NormSqr => input
                                     .block_complex_value(invariant, workspace, lane)
                                     .norm_sqr(),
-                                UnaryOp::Sqrt => {
+                                UnaryOp::ComplexSqrt | UnaryOp::Sqrt => {
                                     input.block_real_value(invariant, workspace, lane).sqrt()
                                 }
                                 UnaryOp::Exp => {
@@ -1538,7 +1538,7 @@ pub(super) fn evaluate_scalar_cache_block(
                                 UnaryOp::Cos => {
                                     input.block_real_value(invariant, workspace, lane).cos()
                                 }
-                                UnaryOp::Log => {
+                                UnaryOp::ComplexLog | UnaryOp::Log => {
                                     input.block_real_value(invariant, workspace, lane).ln()
                                 }
                                 UnaryOp::PowI(power) => input

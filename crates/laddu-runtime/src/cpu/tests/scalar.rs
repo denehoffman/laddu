@@ -65,9 +65,9 @@ fn point_evaluation_retains_complex_sqrt_and_log_of_real_event_values() {
     let batch = EventBatch::new(schema, vec![], vec![Arc::from([-4.0, 4.0])], None).unwrap();
     let x = event_scalar("x");
     for (expression, expected) in [
-        (x.sqrt(), [Complex64::new(0.0, 2.0), Complex64::from(2.0)]),
+        (x.csqrt(), [Complex64::new(0.0, 2.0), Complex64::from(2.0)]),
         (
-            x.log(),
+            x.clog(),
             [
                 Complex64::new(4.0_f64.ln(), std::f64::consts::PI),
                 Complex64::from(4.0_f64.ln()),
@@ -96,7 +96,7 @@ fn scalar_cache_matches_direct_evaluation_across_real_and_complex_domains() {
     let x = event_scalar("x");
     let expression = complex(
         x.clone().sin() + (x.clone() + 0.5).cos(),
-        (x.clone() + 0.25).sqrt().real() + (x.clone() + 2.0).log().real(),
+        (x.clone() + 0.25).csqrt().real() + (x.clone() + 2.0).log(),
     ) * (x.clone().powi(3) + 1.0);
     let model = CompiledModel::from_expr(&expression).unwrap();
     let plan = CpuBackend.prepare_with_execution_mode(&model, CpuExecutionMode::Interpreter);
