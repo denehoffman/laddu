@@ -51,6 +51,19 @@ fn parameter_layout_and_values_serde_contracts_are_stable() {
 }
 
 #[test]
+fn logarithm_and_square_root_wire_names_match_their_variants() {
+    for (operation, tag) in [
+        (UnaryOp::ComplexSqrt, "\"ComplexSqrt\""),
+        (UnaryOp::Sqrt, "\"Sqrt\""),
+        (UnaryOp::ComplexLog, "\"ComplexLog\""),
+        (UnaryOp::Log, "\"Log\""),
+    ] {
+        assert_eq!(serde_json::to_string(&operation).unwrap(), tag);
+        assert_eq!(serde_json::from_str::<UnaryOp>(tag).unwrap(), operation);
+    }
+}
+
+#[test]
 fn public_expression_variant_inventory_is_exhaustive() {
     fn unary_variant(op: UnaryOp) -> &'static str {
         match op {
@@ -59,10 +72,12 @@ fn public_expression_variant_inventory_is_exhaustive() {
             UnaryOp::Imag => "Imag",
             UnaryOp::Conj => "Conj",
             UnaryOp::NormSqr => "NormSqr",
+            UnaryOp::ComplexSqrt => "ComplexSqrt",
             UnaryOp::Sqrt => "Sqrt",
             UnaryOp::Exp => "Exp",
             UnaryOp::Sin => "Sin",
             UnaryOp::Cos => "Cos",
+            UnaryOp::ComplexLog => "ComplexLog",
             UnaryOp::Log => "Log",
             UnaryOp::PowI(_) => "PowI",
         }

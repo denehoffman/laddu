@@ -357,6 +357,23 @@ mod tests {
     fn unary_fixture(op: UnaryOp) -> GradientKernelIr {
         let mut registry = ParamRegistry::new();
         let x = parameter(&mut registry, "x");
+        if matches!(op, UnaryOp::Sqrt | UnaryOp::Log) {
+            let primal = ScalarKernelIr::new(
+                vec![
+                    value(KernelValueKind::Real, KernelInstruction::Parameter(x)),
+                    value(
+                        KernelValueKind::Real,
+                        KernelInstruction::Unary {
+                            op,
+                            input: KernelValueId::from_index(0),
+                        },
+                    ),
+                ],
+                KernelValueId::from_index(1),
+            )
+            .unwrap();
+            return gradient_ir(&primal, &[x], OutputComponent::Real).unwrap();
+        }
         let output_kind = match op {
             UnaryOp::Real | UnaryOp::Imag | UnaryOp::NormSqr => KernelValueKind::Real,
             _ => KernelValueKind::Complex,
@@ -587,7 +604,12 @@ mod tests {
             (
                 "sqrt",
                 fingerprint(&unary_fixture(UnaryOp::Sqrt)),
-                0x92b6_1640_ec1a_a401,
+                0x795e_4764_ee3e_67ff,
+            ),
+            (
+                "csqrt",
+                fingerprint(&unary_fixture(UnaryOp::ComplexSqrt)),
+                0x49eb_4e9e_008c_6fcf,
             ),
             (
                 "exp",
@@ -607,7 +629,12 @@ mod tests {
             (
                 "log",
                 fingerprint(&unary_fixture(UnaryOp::Log)),
-                0xa4c4_b4b1_c239_ddfa,
+                0xa7e7_a5ca_2bf7_5985,
+            ),
+            (
+                "clog",
+                fingerprint(&unary_fixture(UnaryOp::ComplexLog)),
+                0xb8a4_57f3_4c22_4ac0,
             ),
             (
                 "powi_zero",

@@ -423,11 +423,13 @@ pub(super) fn eval_unary<T: Float>(op: UnaryOp, input: Complex<T>) -> Complex<T>
         UnaryOp::Imag => Complex::from(input.im),
         UnaryOp::Conj => input.conj(),
         UnaryOp::NormSqr => Complex::from(input.norm_sqr()),
-        UnaryOp::Sqrt => input.sqrt(),
+        UnaryOp::ComplexSqrt => input.sqrt(),
+        UnaryOp::Sqrt => Complex::from(input.re.sqrt()),
         UnaryOp::Exp => input.exp(),
         UnaryOp::Sin => input.sin(),
         UnaryOp::Cos => input.cos(),
-        UnaryOp::Log => input.ln(),
+        UnaryOp::ComplexLog => input.ln(),
+        UnaryOp::Log => Complex::from(input.re.ln()),
         UnaryOp::PowI(power) => input.powi(power),
     }
 }

@@ -284,11 +284,13 @@ fn cpowi(z: vec2<f64>, exponent: i32) -> vec2<f64> { var result=vec2<f64>(1.0, 0
             UnaryOp::Imag => format!("{complex}({input}.y, 0.0)"),
             UnaryOp::Conj => format!("{complex}({input}.x, -{input}.y)"),
             UnaryOp::NormSqr => format!("{complex}(cnorm({input}), 0.0)"),
-            UnaryOp::Sqrt => format!("csqrt({input})"),
+            UnaryOp::ComplexSqrt => format!("csqrt({input})"),
+            UnaryOp::Sqrt => format!("{complex}(sqrt({input}.x), 0.0)"),
             UnaryOp::Exp => format!("cexp({input})"),
             UnaryOp::Sin => format!("csin({input})"),
             UnaryOp::Cos => format!("ccos({input})"),
-            UnaryOp::Log => format!("clog({input})"),
+            UnaryOp::ComplexLog => format!("clog({input})"),
+            UnaryOp::Log => format!("{complex}(scalar_log({input}.x), 0.0)"),
             UnaryOp::PowI(power) => format!("cpowi({input}, {power})"),
         }
     }

@@ -700,9 +700,14 @@ impl PyExpr {
             .map_err(to_py_err)
     }
 
-    /// Apply the principal square-root function.
+    /// Apply the real square root. Negative values give NaN and complex operands are rejected.
     fn sqrt(&self) -> Self {
         self.inner.sqrt().into()
+    }
+
+    /// Apply the principal complex square root of a real or complex expression.
+    fn csqrt(&self) -> Self {
+        self.inner.csqrt().into()
     }
 
     /// Apply the exponential function.
@@ -710,9 +715,14 @@ impl PyExpr {
         self.inner.exp().into()
     }
 
-    /// Apply the natural logarithm.
+    /// Apply the real natural logarithm. Negative values give NaN and zero gives negative infinity.
     fn log(&self) -> Self {
         self.inner.log().into()
+    }
+
+    /// Apply the principal complex logarithm to a real or complex expression.
+    fn clog(&self) -> Self {
+        self.inner.clog().into()
     }
 
     /// Apply the sine function.
@@ -725,7 +735,7 @@ impl PyExpr {
         self.inner.cos().into()
     }
 
-    /// Apply the inverse cosine function.
+    /// Apply the real inverse cosine on [-1, 1].
     fn acos(&self) -> Self {
         self.inner.acos().into()
     }
@@ -1340,7 +1350,7 @@ pub fn atan2(y: &Bound<'_, PyAny>, x: &Bound<'_, PyAny>) -> PyResult<PyExpr> {
 /// Returns
 /// -------
 /// Expr
-///     Inverse cosine of `value`.
+///     Real inverse cosine of `value` on [-1, 1].
 ///
 /// Raises
 /// ------

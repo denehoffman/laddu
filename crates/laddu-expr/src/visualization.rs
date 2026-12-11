@@ -517,6 +517,10 @@ impl ExprGraph {
                 format!("|{}|^2", self.format_expression_with(input, decorate)),
                 ExprPrecedence::Pow,
             ),
+            UnaryOp::ComplexSqrt => (
+                self.format_call_expression("csqrt", input, decorate),
+                ExprPrecedence::Atom,
+            ),
             UnaryOp::Sqrt => (
                 self.format_call_expression("sqrt", input, decorate),
                 ExprPrecedence::Atom,
@@ -531,6 +535,10 @@ impl ExprGraph {
             ),
             UnaryOp::Cos => (
                 self.format_call_expression("cos", input, decorate),
+                ExprPrecedence::Atom,
+            ),
+            UnaryOp::ComplexLog => (
+                self.format_call_expression("clog", input, decorate),
                 ExprPrecedence::Atom,
             ),
             UnaryOp::Log => (
@@ -1100,14 +1108,16 @@ impl<'a> LatexFormatter<'a> {
                 format!("\\left|{}\\right|^{{2}}", self.format_expression(input)),
                 ExprPrecedence::Pow,
             ),
-            UnaryOp::Sqrt => (
+            UnaryOp::ComplexSqrt | UnaryOp::Sqrt => (
                 format!("\\sqrt{{{}}}", self.format_expression(input)),
                 ExprPrecedence::Atom,
             ),
             UnaryOp::Exp => (self.format_function("exp", input), ExprPrecedence::Atom),
             UnaryOp::Sin => (self.format_function("sin", input), ExprPrecedence::Atom),
             UnaryOp::Cos => (self.format_function("cos", input), ExprPrecedence::Atom),
-            UnaryOp::Log => (self.format_function("log", input), ExprPrecedence::Atom),
+            UnaryOp::ComplexLog | UnaryOp::Log => {
+                (self.format_function("log", input), ExprPrecedence::Atom)
+            }
             UnaryOp::PowI(power) => (
                 format!(
                     "{}^{{{power}}}",

@@ -753,11 +753,11 @@ impl ScalarInstruction {
                 UnaryOp::Real | UnaryOp::Conj => input.complex_value(invariant, event).re,
                 UnaryOp::Imag => input.complex_value(invariant, event).im,
                 UnaryOp::NormSqr => input.complex_value(invariant, event).norm_sqr(),
-                UnaryOp::Sqrt => input.real_value(invariant, event).sqrt(),
+                UnaryOp::ComplexSqrt | UnaryOp::Sqrt => input.real_value(invariant, event).sqrt(),
                 UnaryOp::Exp => input.real_value(invariant, event).exp(),
                 UnaryOp::Sin => input.real_value(invariant, event).sin(),
                 UnaryOp::Cos => input.real_value(invariant, event).cos(),
-                UnaryOp::Log => input.real_value(invariant, event).ln(),
+                UnaryOp::ComplexLog | UnaryOp::Log => input.real_value(invariant, event).ln(),
                 UnaryOp::PowI(power) => input.real_value(invariant, event).powi(*power),
             },
             Self::Binary { op, lhs, rhs } => {

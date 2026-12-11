@@ -651,10 +651,12 @@ impl<'a> NormalizationAnalyzer<'a> {
                 Ok(result)
             }
             UnaryOp::Real | UnaryOp::Imag => self.decompose_projection(op, input),
-            UnaryOp::Sqrt
+            UnaryOp::ComplexSqrt
+            | UnaryOp::Sqrt
             | UnaryOp::Exp
             | UnaryOp::Sin
             | UnaryOp::Cos
+            | UnaryOp::ComplexLog
             | UnaryOp::Log
             | UnaryOp::PowI(_) => Err(self.unsupported(id, "nonlinear unary operation")),
         }

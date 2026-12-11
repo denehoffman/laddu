@@ -1362,6 +1362,10 @@ fn emit_unary(
             re: input.re,
             im: builder.ins().fneg(input.im),
         },
+        UnaryOp::Sqrt => ComplexValue {
+            re: builder.ins().sqrt(input.re),
+            im: precision.zero(builder),
+        },
         UnaryOp::NormSqr => {
             let re2 = builder.ins().fmul(input.re, input.re);
             let im2 = builder.ins().fmul(input.im, input.im);
@@ -1544,12 +1548,13 @@ fn emit_solve(
 
 fn unary_code(op: UnaryOp) -> (i32, i32) {
     match op {
-        UnaryOp::Sqrt => (0, 0),
+        UnaryOp::ComplexSqrt => (0, 0),
         UnaryOp::Exp => (1, 0),
         UnaryOp::Sin => (2, 0),
         UnaryOp::Cos => (3, 0),
-        UnaryOp::Log => (4, 0),
+        UnaryOp::ComplexLog => (4, 0),
         UnaryOp::PowI(power) => (5, power),
+        UnaryOp::Log => (6, 0),
         _ => unreachable!(),
     }
 }
@@ -1563,6 +1568,7 @@ unsafe extern "C" fn unary_helper(code: i32, power: i32, re: f64, im: f64, out: 
         3 => value.cos(),
         4 => value.ln(),
         5 => value.powi(power),
+        6 => Complex64::from(re.ln()),
         _ => Complex64::new(f64::NAN, f64::NAN),
     };
     unsafe { out.write(result) };
@@ -1583,6 +1589,7 @@ unsafe extern "C" fn unary_helper_f32(
         3 => value.cos(),
         4 => value.ln(),
         5 => value.powi(power),
+        6 => Complex32::from(re.ln()),
         _ => Complex32::new(f32::NAN, f32::NAN),
     };
     unsafe { out.write(result) };

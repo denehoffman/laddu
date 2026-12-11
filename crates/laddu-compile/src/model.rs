@@ -661,10 +661,12 @@ impl CompiledModel {
                         UnaryOp::Neg | UnaryOp::Real | UnaryOp::Imag | UnaryOp::Conj => Some(input),
                         UnaryOp::NormSqr => input.checked_mul(2),
                         UnaryOp::PowI(power) if *power >= 0 => input.checked_mul(*power as usize),
-                        UnaryOp::Sqrt
+                        UnaryOp::ComplexSqrt
+                        | UnaryOp::Sqrt
                         | UnaryOp::Exp
                         | UnaryOp::Sin
                         | UnaryOp::Cos
+                        | UnaryOp::ComplexLog
                         | UnaryOp::Log
                         | UnaryOp::PowI(_) => (input == 0).then_some(0),
                     }

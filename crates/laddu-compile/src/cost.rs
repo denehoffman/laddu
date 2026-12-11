@@ -215,11 +215,11 @@ impl OptimizationCost {
                 self.power_ops += 1;
                 self.weighted_ops += powi_weight(power);
             }
-            UnaryOp::Sqrt => {
+            UnaryOp::ComplexSqrt | UnaryOp::Sqrt => {
                 self.transcendental_ops += 1;
                 self.weighted_ops += 8;
             }
-            UnaryOp::Exp | UnaryOp::Sin | UnaryOp::Cos | UnaryOp::Log => {
+            UnaryOp::Exp | UnaryOp::Sin | UnaryOp::Cos | UnaryOp::ComplexLog | UnaryOp::Log => {
                 self.transcendental_ops += 1;
                 self.weighted_ops += 20;
             }
@@ -283,10 +283,12 @@ mod tests {
             (UnaryOp::PowI(0), (0, 1, 0, 0)),
             (UnaryOp::PowI(2), (0, 1, 0, 3)),
             (UnaryOp::PowI(-4), (0, 1, 0, 4)),
+            (UnaryOp::ComplexSqrt, (0, 0, 1, 8)),
             (UnaryOp::Sqrt, (0, 0, 1, 8)),
             (UnaryOp::Exp, (0, 0, 1, 20)),
             (UnaryOp::Sin, (0, 0, 1, 20)),
             (UnaryOp::Cos, (0, 0, 1, 20)),
+            (UnaryOp::ComplexLog, (0, 0, 1, 20)),
             (UnaryOp::Log, (0, 0, 1, 20)),
         ];
 

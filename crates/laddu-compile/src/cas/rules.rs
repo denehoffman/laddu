@@ -38,7 +38,7 @@ fn equations() -> Vec<Rule> {
         #[preserves_domain] -(-x) => x;
         x ^ 0 => 1;
         #[preserves_domain] x ^ 1 => x;
-        #[preserves_domain] sqrt(x) ^ 2 => x;
+        #[preserves_domain] csqrt(x) ^ 2 => x;
         #[preserves_domain] conj(conj(x)) => x;
         conj(complex(re, im)) => complex(re, -im) if real(re) && real(im);
         #[preserves_domain] conj(exp(x)) => exp(conj(x));
@@ -90,6 +90,8 @@ fn equations() -> Vec<Rule> {
         (x / y) * y => x if nonzero(y);
         sqrt(0) => 0;
         sqrt(1) => 1;
+        csqrt(0) => 0;
+        csqrt(1) => 1;
         I^2 => -1;
         conj(I) => -I;
         real(I) => 0;

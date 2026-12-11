@@ -1,7 +1,7 @@
 //! Generic arithmetic analyses over the typed CAS views.
 
 use egg::{Id, Language};
-use laddu_expr::{BinaryOp, NumberClass, UnaryOp};
+use laddu_expr::{BinaryOp, NumberClass, UnaryOp, ValueKind};
 use num::complex::Complex64;
 
 use super::{
@@ -35,6 +35,11 @@ pub(super) fn generate(cas: &mut Cas) {
 
 fn fold_constants(cas: &mut Cas, id: Id, node: &Term) {
     let folded = match node.head {
+        Head::Unary(UnaryOp::Sqrt | UnaryOp::Log)
+            if cas.graph[node.children[0]].data.kind != ValueKind::Real =>
+        {
+            None
+        }
         Head::Unary(op) => constant(cas, node.children[0]).map(|input| op.evaluate(input)),
         Head::Binary(op) => constant(cas, node.children[0])
             .zip(constant(cas, node.children[1]))

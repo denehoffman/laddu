@@ -64,9 +64,9 @@ pub fn relativistic_breit_wigner_custom(
     let running_width = if barrier_factors {
         let f0 = blatt_weisskopf_custom(&q0, l, BarrierKind::Full, &q_r)?;
         let f = blatt_weisskopf_custom(&q, l, BarrierKind::Full, &q_r)?;
-        width * (&mass / s.sqrt()) * (q / q0) * (f / f0).powi(2)
+        width * (&mass / s.csqrt()) * (q / q0) * (f / f0).powi(2)
     } else {
-        width * (&mass / s.sqrt()) * (q / q0).powi((2 * l.value() + 1) as i32)
+        width * (&mass / s.csqrt()) * (q / q0).powi((2 * l.value() + 1) as i32)
     };
     Ok(Expr::from(1.0) / (mass.powi(2) - &s - Complex64::I * mass * running_width))
 }

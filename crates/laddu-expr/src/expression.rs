@@ -202,18 +202,22 @@ pub enum UnaryOp {
     Conj,
     /// Squared complex norm.
     NormSqr,
-    /// Principal square root.
-    Sqrt,
+    /// Principal complex square root (`csqrt`).
+    ComplexSqrt,
     /// Exponential.
     Exp,
     /// Sine.
     Sin,
     /// Cosine.
     Cos,
-    /// Natural logarithm.
-    Log,
+    /// Principal complex logarithm (`clog`).
+    ComplexLog,
     /// Integer power.
     PowI(i32),
+    /// Square root on the nonnegative real axis.
+    Sqrt,
+    /// Natural logarithm on the positive real axis.
+    Log,
 }
 
 impl UnaryOp {
@@ -225,11 +229,15 @@ impl UnaryOp {
             Self::Imag => Complex64::from(value.im),
             Self::Conj => value.conj(),
             Self::NormSqr => Complex64::from(value.norm_sqr()),
-            Self::Sqrt => value.sqrt(),
+            Self::ComplexSqrt => value.sqrt(),
+            Self::Sqrt if value.im == 0.0 => Complex64::from(value.re.sqrt()),
+            Self::Sqrt => Complex64::from(f64::NAN),
             Self::Exp => value.exp(),
             Self::Sin => value.sin(),
             Self::Cos => value.cos(),
-            Self::Log => value.ln(),
+            Self::ComplexLog => value.ln(),
+            Self::Log if value.im == 0.0 => Complex64::from(value.re.ln()),
+            Self::Log => Complex64::from(f64::NAN),
             Self::PowI(power) => value.powi(*power),
         }
     }
@@ -545,9 +553,11 @@ impl ExprNode {
             }
             Self::EventScalar(_) | Self::EventP4Component { .. } => ValueKind::Real,
             Self::Unary { op, input } => match op {
-                UnaryOp::Real | UnaryOp::Imag | UnaryOp::NormSqr => ValueKind::Real,
+                UnaryOp::Real | UnaryOp::Imag | UnaryOp::NormSqr | UnaryOp::Sqrt | UnaryOp::Log => {
+                    ValueKind::Real
+                }
                 // Both operations can leave the real axis for real inputs.
-                UnaryOp::Sqrt | UnaryOp::Log => ValueKind::Complex,
+                UnaryOp::ComplexSqrt | UnaryOp::ComplexLog => ValueKind::Complex,
                 UnaryOp::Neg
                 | UnaryOp::Conj
                 | UnaryOp::Exp
@@ -630,7 +640,9 @@ impl ExprNode {
             Self::EventScalar(_) | Self::EventP4Component { .. } => NumberClass::Real,
             Self::Unary { op, input } => match op {
                 UnaryOp::Neg | UnaryOp::Conj => children[input.index()].number_class,
-                UnaryOp::Real | UnaryOp::Imag | UnaryOp::NormSqr => NumberClass::Real,
+                UnaryOp::Real | UnaryOp::Imag | UnaryOp::NormSqr | UnaryOp::Sqrt | UnaryOp::Log => {
+                    NumberClass::Real
+                }
                 UnaryOp::Exp | UnaryOp::Sin | UnaryOp::Cos | UnaryOp::PowI(_) => {
                     let input = children[input.index()].number_class;
                     if input == NumberClass::Real {
@@ -639,7 +651,7 @@ impl ExprNode {
                         NumberClass::Unknown
                     }
                 }
-                UnaryOp::Sqrt | UnaryOp::Log => NumberClass::Unknown,
+                UnaryOp::ComplexSqrt | UnaryOp::ComplexLog => NumberClass::Unknown,
             },
             Self::Binary { op, lhs, rhs } => {
                 let lhs = children[lhs.index()].number_class;
@@ -1334,9 +1346,15 @@ impl Expr {
         }
     }
 
-    /// Returns an expression for the principal square root.
+    /// Returns a square root of a real-valued expression. Negative inputs lie outside the
+    /// real domain and evaluate to NaN. Complex operands are rejected.
     pub fn sqrt(&self) -> Self {
         unary(UnaryOp::Sqrt, self)
+    }
+
+    /// Returns the principal complex square root of a real or complex expression.
+    pub fn csqrt(&self) -> Self {
+        unary(UnaryOp::ComplexSqrt, self)
     }
 
     /// Returns an expression for the exponential.
@@ -1354,14 +1372,20 @@ impl Expr {
         unary(UnaryOp::Cos, self)
     }
 
-    /// Returns an expression for the principal arccosine.
+    /// Returns the real arccosine on `[-1, 1]`.
     pub fn acos(&self) -> Self {
         atan2((Expr::from(1.0) - self.powi(2)).sqrt(), self)
     }
 
-    /// Returns an expression for the natural logarithm.
+    /// Returns the natural logarithm of a real expression. Negative point values give NaN
+    /// and zero gives negative infinity. Interval evaluation requires a positive argument.
     pub fn log(&self) -> Self {
         unary(UnaryOp::Log, self)
+    }
+
+    /// Returns the principal complex logarithm of a real or complex expression.
+    pub fn clog(&self) -> Self {
+        unary(UnaryOp::ComplexLog, self)
     }
 
     /// Returns an expression raised to an integer power.
@@ -2181,7 +2205,7 @@ pub fn atan2(y: impl Into<Expr>, x: impl Into<Expr>) -> Expr {
     binary(BinaryOp::Atan2, y, x)
 }
 
-/// Constructs the principal arccosine of `value`.
+/// Constructs the real arccosine of `value` on `[-1, 1]`.
 pub fn acos(value: impl Into<Expr>) -> Expr {
     value.into().acos()
 }

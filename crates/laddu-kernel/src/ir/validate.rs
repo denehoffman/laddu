@@ -25,7 +25,13 @@ impl InferenceContext<'_> {
         }
         Ok(match op {
             UnaryOp::Real | UnaryOp::Imag | UnaryOp::NormSqr => KernelValueKind::Real,
-            UnaryOp::Sqrt | UnaryOp::Log => KernelValueKind::Complex,
+            UnaryOp::ComplexSqrt | UnaryOp::ComplexLog => KernelValueKind::Complex,
+            UnaryOp::Sqrt if input_kind != KernelValueKind::Real => {
+                return Err(self.invalid_shape("sqrt", "input must be real"));
+            }
+            UnaryOp::Log if input_kind != KernelValueKind::Real => {
+                return Err(self.invalid_shape("log", "input must be real"));
+            }
             _ => input_kind,
         })
     }

@@ -218,7 +218,9 @@ fn cpu_f32_auto_jit_matches_f32_interpreter_for_unary_and_binary_ops() {
     let y = laddu_expr::Expr::from(parameter!("y", initial: -0.35));
     let z = complex(x.clone(), y.clone());
     let expression = x.clone().sqrt()
+        + x.clone().csqrt()
         + x.clone().log()
+        + z.clone().clog()
         + x.clone().powi(-2)
         + x.clone().sin()
         + x.clone().cos()
@@ -400,7 +402,9 @@ fn cpu_f64_auto_jit_matches_interpreter_for_unary_binary_ops_and_gradients() {
     let y = laddu_expr::Expr::from(parameter!("y", initial: -0.35));
     let z = complex(x.clone(), y.clone());
     let expression = x.clone().sqrt()
+        + x.clone().csqrt()
         + x.clone().log()
+        + z.clone().clog()
         + x.clone().powi(-2)
         + x.clone().sin()
         + x.clone().cos()

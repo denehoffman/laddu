@@ -212,11 +212,11 @@ fn sqrt_square_and_half_angle_identities_simplify() {
     let costheta = Expr::from(parameter!("costheta"));
     let phi = Expr::from(parameter!("phi"));
     let sqrt_square = CompiledModel::from_expr_with_options(
-        &((1.0 - costheta.powi(2)).sqrt().powi(2)),
+        &((1.0 - costheta.powi(2)).csqrt().powi(2)),
         &exact_options(),
     )
     .unwrap();
-    assert_eq!(count_unary_op(&sqrt_square, UnaryOp::Sqrt), 0);
+    assert_eq!(count_unary_op(&sqrt_square, UnaryOp::ComplexSqrt), 0);
     assert!(matches!(
         sqrt_square.graph().node(sqrt_square.graph().root()),
         Some(

@@ -122,7 +122,7 @@ fn gpu_f64_approximations_match_cpu() {
         ("complex sin", z.clone().sin()),
         ("complex cos", z.clone().cos()),
         ("complex exp", z.clone().exp()),
-        ("complex log", z.log()),
+        ("complex log", z.clog()),
     ];
     let schema = Arc::new(Schema::new(std::iter::empty::<&str>(), ["x", "y"], false).unwrap());
     let batch = EventBatch::from_events(

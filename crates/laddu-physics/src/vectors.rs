@@ -5,7 +5,7 @@ use std::{
 
 use approx::{AbsDiffEq, RelativeEq};
 use auto_ops::{impl_op_ex, impl_op_ex_commutative};
-use laddu_expr::{Expr, P4Component, atan2, event_p4_component, vector};
+use laddu_expr::{Expr, P4Component, ValueKind, atan2, event_p4_component, vector};
 use nalgebra::{Vector3, Vector4};
 use serde::{Deserialize, Serialize};
 
@@ -764,12 +764,12 @@ impl Vec3 {
 
     /// Return the squared Euclidean magnitude.
     pub fn mag2(&self) -> Expr {
-        self.dot(self)
+        self.x.powi(2) + self.y.powi(2) + self.z.powi(2)
     }
 
     /// Return the Euclidean magnitude.
     pub fn mag(&self) -> Expr {
-        self.mag2().sqrt()
+        kinematic_sqrt(self.mag2())
     }
 
     /// Return the cosine of the polar angle.
@@ -791,7 +791,7 @@ impl Vec3 {
     pub fn with_mass(&self, mass: impl Into<Expr>) -> Vec4 {
         let mass = mass.into();
         Vec4::new(
-            (mass.powi(2) + self.mag2()).sqrt(),
+            kinematic_sqrt(mass.powi(2) + self.mag2()),
             self.px(),
             self.py(),
             self.pz(),
@@ -916,7 +916,7 @@ impl Vec4 {
 
     /// Return the Lorentz factor.
     pub fn gamma(&self) -> Expr {
-        1.0 / (1.0 - self.beta().mag2()).sqrt()
+        lorentz_gamma(&self.beta())
     }
 
     /// Return the squared invariant mass.
@@ -942,16 +942,14 @@ impl Vec4 {
         self.dot(self)
     }
 
-    /// Alias for [`Self::m`], the invariant mass.
+    /// Alias for [`Self::m`], the invariant mass, continued to the complex plane for spacelike vectors.
     pub fn mag(&self) -> Expr {
-        self.mag2().sqrt()
+        self.mag2().csqrt()
     }
 
     /// Apply a Lorentz boost by a three-velocity.
     pub fn boost(&self, beta: &Vec3) -> Self {
-        let b2 = beta.dot(beta);
-        let gamma = (1.0 - &b2).sqrt();
-        let gamma = 1.0 / gamma;
+        let gamma = lorentz_gamma(beta);
         let factor = boost_factor(&gamma, |gamma| gamma.powi(2));
         let p3 = self.vec3() + beta * ((factor * self.vec3().dot(beta)) + &gamma * &self.e);
         Self::new(gamma * (&self.e + beta.dot(&self.vec3())), p3.x, p3.y, p3.z)
@@ -965,6 +963,23 @@ impl Vec4 {
             self.py.clone(),
             self.pz.clone(),
         ])
+    }
+}
+
+fn lorentz_gamma(beta: &Vec3) -> Expr {
+    1.0 / kinematic_sqrt(1.0 - beta.mag2())
+}
+
+fn kinematic_sqrt(value: Expr) -> Expr {
+    let graph = value.to_graph();
+    let mut semantics = Vec::with_capacity(graph.nodes().len());
+    for node in graph.nodes() {
+        semantics.push(node.semantics(&semantics));
+    }
+    if semantics[graph.root().index()].value_kind == ValueKind::Real {
+        value.sqrt()
+    } else {
+        value.csqrt()
     }
 }
 

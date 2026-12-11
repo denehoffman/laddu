@@ -82,6 +82,51 @@ class IntervalModelTests(unittest.TestCase):
         with self.assertRaisesRegex(ld.IntervalDomainError, 'Div.*denominator'):
             model.evaluate_bounded(event_bounds={'scalars': {'x': (-1.0, 1.0)}})
 
+    def test_real_and_complex_square_roots_have_distinct_domains(self) -> None:
+        x = ld.scalar('x')
+        real = ld.Model(x.sqrt())
+        complex_root = ld.Model(x.csqrt())
+        dataset = ld.Dataset.from_arrays(p4s={}, scalars={'x': [-4.0, 0.0, 4.0]})
+        np.testing.assert_equal(real.evaluate(dataset, real=True), [np.nan, 0.0, 2.0])
+        np.testing.assert_equal(complex_root.evaluate(dataset), [2j, 0j, 2 + 0j])
+        assert real.evaluate_bounded(event_bounds={'scalars': {'x': (0.0, 4.0)}}) == ((0.0, 2.0), (0.0, 0.0))
+        with self.assertRaisesRegex(ld.IntervalDomainError, 'Sqrt.*negative'):
+            ld.Model(x.sqrt() ** 2).evaluate_bounded(event_bounds={'scalars': {'x': (-4.0, 4.0)}})
+        with self.assertRaisesRegex(ld.LadduError, 'sqrt.*input must be real'):
+            ld.Model(ld.complex(x, 1.0).sqrt()).evaluate(dataset)
+
+        serialized = complex_root.to_json()
+        assert '"ComplexSqrt"' in serialized
+        np.testing.assert_equal(ld.Model.from_json(serialized).evaluate(dataset), [2j, 0j, 2 + 0j])
+
+    def test_real_and_complex_logarithms_have_distinct_domains(self) -> None:
+        x = ld.scalar('x')
+        real = ld.Model(x.log())
+        complex_log = ld.Model(x.clog())
+        dataset = ld.Dataset.from_arrays(p4s={}, scalars={'x': [-2.0, 0.0, 2.0]})
+        np.testing.assert_allclose(real.evaluate(dataset, real=True), [np.nan, -np.inf, math.log(2.0)])
+        value = math.log(2.0) + math.pi * 1j
+        negative = ld.Dataset.from_arrays(p4s={}, scalars={'x': [-2.0]})
+        np.testing.assert_allclose(complex_log.evaluate(negative), [value])
+        serialized = complex_log.to_json()
+        assert '"ComplexLog"' in serialized
+        loaded = ld.Model.from_json(serialized)
+        assert loaded.evaluate_bounded(event_bounds={'scalars': {'x': -2.0}})[1][1] >= math.pi
+
+        lo, hi = real.evaluate_bounded(event_bounds={'scalars': {'x': (1.0, 2.0)}}, real=True)
+        assert lo <= 0.0 <= math.log(2.0) <= hi
+        with self.assertRaisesRegex(ld.IntervalDomainError, 'Log.*nonpositive'):
+            ld.Model(x.log() - x.log()).evaluate_bounded(event_bounds={'scalars': {'x': (-2.0, 2.0)}})
+        with self.assertRaisesRegex(ld.IntervalDomainError, 'Clog.*zero'):
+            complex_log.evaluate_bounded(event_bounds={'scalars': {'x': (-2.0, 2.0)}})
+        with self.assertRaisesRegex(ld.LadduError, 'log.*input must be real'):
+            ld.Model(ld.complex(x, 1.0).log()).evaluate(dataset)
+
+    def test_acos_rejects_values_outside_the_real_domain(self) -> None:
+        model = ld.Model(ld.scalar('x').acos())
+        dataset = ld.Dataset.from_arrays(p4s={}, scalars={'x': [-1.1, -1.0, 0.0, 1.0, 1.1]})
+        np.testing.assert_allclose(model.evaluate(dataset, real=True), [np.nan, math.pi, math.pi / 2.0, 0.0, np.nan])
+
     def test_named_four_momentum_components(self) -> None:
         beam = ld.Vec4.event('beam')
         model = ld.Model(beam.e - beam.pz)
