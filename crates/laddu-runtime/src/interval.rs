@@ -13,8 +13,10 @@ use thiserror::Error;
 
 mod prepared;
 mod solve_rows;
+mod trig_bounds;
 pub use prepared::{IntervalRowBounds, PreparedIntervalDataset};
 use solve_rows::SolveRows;
+use trig_bounds::{PhaseCells, TrigBounds};
 
 pub use laddu_compile::CacheInput as EventInput;
 pub use maryada::{ComplexBox, EnclosureOps, Interval, IntervalOps};
@@ -60,6 +62,7 @@ pub struct IntervalModel {
     params: ParamLayout,
     event_inputs: Vec<EventInput>,
     solve_rows: SolveRows,
+    trig_bounds: Option<TrigBounds>,
 }
 
 impl IntervalModel {
@@ -104,11 +107,16 @@ impl IntervalModel {
         let (kernel, event_inputs) =
             ExecutablePlan::bounded_scalar_kernel_for_source(model, source)?;
         let solve_rows = SolveRows::new(&kernel, model.params());
+        let trig_bounds = model
+            .optimization_diagnostics()
+            .is_some()
+            .then(|| TrigBounds::new(&kernel));
         Ok(Self {
             kernel,
             params: model.params().clone(),
             event_inputs,
             solve_rows,
+            trig_bounds,
         })
     }
 
@@ -262,8 +270,14 @@ impl IntervalModel {
         Ok(values)
     }
 
-    fn workspace(&self) -> Vec<Option<Value>> {
-        (0..self.kernel.values().len()).map(|_| None).collect()
+    fn workspace(&self) -> Workspace {
+        Workspace {
+            values: vec![None; self.kernel.values().len()],
+            phases: self
+                .trig_bounds
+                .as_ref()
+                .map_or_else(Vec::new, TrigBounds::workspace),
+        }
     }
 
     fn extend_batch(
@@ -326,32 +340,46 @@ impl IntervalModel {
         &self,
         parameters: &[Interval],
         events: &[Interval],
-        values: &mut [Option<Value>],
+        workspace: &mut Workspace,
         row: Option<usize>,
     ) -> Result<ComplexBounds, IntervalError> {
+        let values = &mut workspace.values;
         for (index, node) in self.kernel.values().iter().enumerate() {
             if node.class == KernelValueClass::Invariant && values[index].is_some() {
                 continue;
             }
-            values[index] = Some(
-                Value::evaluate(
-                    &node.instruction,
-                    parameters,
-                    events,
-                    values,
-                    Some(&self.solve_rows),
+            let value = Value::evaluate(
+                &node.instruction,
+                parameters,
+                events,
+                values,
+                Some(&self.solve_rows),
+                index,
+            )
+            .map_err(|(operation, reason)| IntervalError::Unresolved {
+                operation,
+                instruction: index,
+                row,
+                reason,
+            })?;
+            values[index] = Some(match &self.trig_bounds {
+                Some(bounds) => bounds.refine(
                     index,
-                )
-                .map_err(|(operation, reason)| IntervalError::Unresolved {
-                    operation,
-                    instruction: index,
-                    row,
-                    reason,
-                })?,
-            );
+                    &node.instruction,
+                    value,
+                    values,
+                    &mut workspace.phases,
+                ),
+                None => value,
+            });
         }
         Ok(Value::at(values, self.kernel.root()).scalar())
     }
+}
+
+struct Workspace {
+    values: Vec<Option<Value>>,
+    phases: Vec<PhaseCells>,
 }
 
 fn missing_input(input: &EventInput) -> IntervalError {
@@ -387,6 +415,7 @@ impl EventColumn<'_> {
 #[derive(Clone)]
 enum Value {
     Scalar(ComplexBounds),
+    ScalarWithMagnitude(ComplexBounds, Interval),
     Vector(DComplexIntervalVector<Interval>),
     Matrix(DComplexIntervalMatrix<Interval>),
 }
@@ -400,8 +429,15 @@ impl Value {
 
     fn scalar(&self) -> ComplexBounds {
         match self {
-            Self::Scalar(value) => *value,
+            Self::Scalar(value) | Self::ScalarWithMagnitude(value, _) => *value,
             _ => unreachable!("validated scalar operand"),
+        }
+    }
+
+    fn magnitude(&self) -> Option<Interval> {
+        match self {
+            Self::ScalarWithMagnitude(_, magnitude) => Some(*magnitude),
+            _ => None,
         }
     }
 
@@ -509,7 +545,7 @@ impl Value {
             }
         };
         let empty = match &result {
-            Self::Scalar(value) => value.is_empty(),
+            Self::Scalar(value) | Self::ScalarWithMagnitude(value, _) => value.is_empty(),
             Self::Vector(values) => values.iter().any(|value| value.is_empty()),
             Self::Matrix(values) => values.iter().any(|value| value.is_empty()),
         };

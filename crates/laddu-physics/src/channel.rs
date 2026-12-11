@@ -531,6 +531,8 @@ impl<'a> VertexView<'a> {
 
     /// Construct an edge four-momentum boosted into this vertex's rest frame.
     ///
+    /// The four-momenta defining the rest frames must be future-directed and timelike.
+    ///
     /// # Errors
     ///
     /// Returns [`LadduPhysicsError`] when the edge, frame path, or required

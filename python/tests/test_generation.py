@@ -1,5 +1,6 @@
 # ruff: noqa: PT027, S101, PLR2004
 
+import math
 import unittest
 
 import laddu as ld
@@ -295,6 +296,102 @@ class ProvenEnvelopeTests(unittest.TestCase):
         assert report.envelope == certificate.maximum_weight
         assert report.maximum_weight <= certificate.maximum_weight
         assert generator.model_envelope(model, parameters={'scale': 1.0}).maximum_weight < certificate.maximum_weight
+
+    def test_proven_polarized_kmatrix_generation_across_a_pole_and_threshold(self) -> None:
+        channel = ld.Channel(
+            'gamma p -> (K+ K-) p',
+            edges=[
+                ld.Edge(
+                    'gamma',
+                    p4='gamma',
+                    particle=ld.particles.PHOTON,
+                    initial_momentum=ld.InitialMomentum.p4([2.3, 0.0, 0.0, 2.3]),
+                ),
+                ld.Edge(
+                    'target',
+                    p4='target',
+                    particle=ld.particles.PROTON,
+                    initial_momentum=ld.InitialMomentum.momentum([0.0, 0.0, 0.0]),
+                ),
+                ld.Edge('X', p4='X', mass_proposal=ld.MassProposal(1.17, high=1.215)),
+                ld.Edge('recoil', p4='recoil', particle=ld.particles.PROTON),
+                ld.Edge('k_plus', p4='k_plus', particle=ld.particles.K_PLUS),
+                ld.Edge('k_minus', p4='k_minus', particle=ld.particles.K_MINUS),
+            ],
+            vertices=[
+                ld.Vertex(
+                    'production',
+                    incoming=['gamma', 'target'],
+                    outgoing=['X', 'recoil'],
+                    generation=ld.VertexProposal.t_exchange(
+                        incoming='gamma', outgoing='X', slope=4.0, uniform_fraction=0.2
+                    ),
+                ),
+                ld.Vertex('decay', incoming=['X'], outgoing=['k_plus', 'k_minus']),
+            ],
+        )
+        generator = ld.Generator(
+            channel,
+            scalars={
+                'beam_polarization': ld.ScalarSource.uniform(0.25, 0.6),
+                'polarization_angle': ld.ScalarSource.uniform(0.0, math.pi),
+            },
+        )
+
+        s = channel.s('X')
+        pole_mass = 1.19
+        second_channel_masses = (0.585, 0.61)
+        second_threshold = sum(second_channel_masses)
+        pole_masses = ld.vector([pole_mass])
+        couplings = ld.matrix([[0.30], [0.18]])
+        barriers = ld.matrix([[1.0], [1.0]])
+        cm_kaons = ld.chew_mandelstam(s, mass1=ld.particles.K_PLUS.mass, mass2=ld.particles.K_MINUS.mass)
+        cm_second = ld.chew_mandelstam(s, mass1=second_channel_masses[0], mass2=second_channel_masses[1])
+        phase_space = ld.matrix([[cm_kaons, 0.0], [0.0, cm_second]])
+        k = ld.k_matrix(s, pole_masses=pole_masses, couplings=couplings, barriers=barriers)
+        p = ld.p_vector(
+            s, pole_masses=pole_masses, production=ld.vector([1.0 + 0.15j]), couplings=couplings, barriers=barriers
+        )
+        line_shape = ld.f_vector(s, pole_masses=pole_masses, k=k, p=p, phase_space=phase_space)[0]
+
+        production = channel.vertex('production')
+        decay = channel.vertex('decay')
+        beam_axis = production.vec3('gamma')
+        helicity_axis = production.vec3('X')
+        production_normal = beam_axis.cross(helicity_axis)
+        theta_p = production.theta('X', z_axis=beam_axis)
+        phi_p = production.phi('X', z_axis=beam_axis, y_hint=ld.Vec3.y())
+        theta_h = decay.theta('k_plus', z_axis=helicity_axis)
+        phi_h = decay.phi('k_plus', z_axis=helicity_axis, y_hint=production_normal)
+
+        # Fix the target and recoil helicities at +1/2 and the X helicity at +1.
+        # In the production wave, m' = lambda_gamma - 1/2 and m = 1 - 1/2.
+        j_production = ld.J(1.5)
+        production_plus = ld.WignerD(j_production, ld.M(0.5), ld.M(0.5)).D(alpha=phi_p, beta=theta_p).conj()
+        production_minus = ld.WignerD(j_production, ld.M(-1.5), ld.M(0.5)).D(alpha=phi_p, beta=theta_p).conj()
+        decay_wave = ld.WignerD(ld.J(1), ld.M(1), ld.M(0)).D(alpha=phi_h, beta=theta_h).conj()
+
+        # Express the beam density matrix in its linear-polarization basis.
+        # Its two eigenvalues are (1 + P)/2 and (1 - P)/2.
+        polarization = ld.scalar('beam_polarization')
+        phase = ld.cis(ld.scalar('polarization_angle'))
+        parallel = (phase * production_plus - phase.conj() * production_minus) / math.sqrt(2.0)
+        perpendicular = (phase * production_plus + phase.conj() * production_minus) / math.sqrt(2.0)
+        production_intensity = 0.5 * (
+            (1.0 + polarization) * parallel.norm_sqr() + (1.0 - polarization) * perpendicular.norm_sqr()
+        )
+        # The line shape and decay wave are common to both photon helicities.
+        model = ld.Model(line_shape.norm_sqr() * decay_wave.norm_sqr() * production_intensity)
+
+        envelope = generator.model_envelope(model)
+        events, report = generator.unweighted(
+            N_EVENTS, model=model, proven_envelope=True, max_proposals=20_000, seed=61
+        )
+        mass = np.sqrt(np.asarray(ld.Model(s).evaluate(events, real=True)))
+        assert len(events) == N_EVENTS
+        assert mass.min() < pole_mass < second_threshold < mass.max()
+        assert report.proven_weight_interval == envelope.weight_interval
+        assert report.maximum_weight <= envelope.maximum_weight
 
     def test_model_envelope_reports_missing_event_input(self) -> None:
         generator = decay_generator()

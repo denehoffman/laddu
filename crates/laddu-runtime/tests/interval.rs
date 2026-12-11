@@ -402,6 +402,32 @@ fn propagates_unbounded_parameter_defaults() {
 }
 
 #[test]
+fn trigonometric_polynomials_use_the_actual_phase_interval() {
+    let x = Expr::from(parameter!("x"));
+    let model = prepare(&(x.sin() * x.cos()));
+    let narrow = |lo, hi| model.bounds(&[Interval::new(lo, hi)], &[]).unwrap().re;
+    let tau = std::f64::consts::TAU;
+
+    let full = narrow(-4.0, 4.0);
+    assert!(full.contains(-0.5) && full.contains(0.5));
+    for turns in [-1000.0, -1.0, 0.0, 1.0, 1000.0] {
+        let shift = turns * tau;
+        let bound = narrow(0.98 + shift, 1.2 + shift);
+        assert!(bound.inf() > 0.30 && bound.sup() < 0.49, "{bound}");
+        for offset in [0.98, 1.05, 1.2] {
+            let phase = offset + shift;
+            assert!(bound.contains(phase.sin() * phase.cos()), "{bound}");
+        }
+    }
+
+    // A single translation cannot fit this phase interval inside the grid.
+    let wrapped = narrow(2.0, 6.0);
+    for phase in [2.0_f64, 2.75, 3.75, 4.75, 5.75, 6.0] {
+        assert!(wrapped.contains(phase.sin() * phase.cos()), "{wrapped}");
+    }
+}
+
+#[test]
 fn bounded_cas_tightens_total_expressions_and_keeps_partial_operations() {
     let x = Expr::from(parameter!("x"));
     let trig_identity = |argument: &Expr| argument.sin().powi(2) + argument.cos().powi(2);
