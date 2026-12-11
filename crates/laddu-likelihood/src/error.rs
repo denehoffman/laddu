@@ -9,6 +9,9 @@ pub type LikelihoodResult<T> = Result<T, LikelihoodError>;
 /// Error produced while constructing or evaluating a likelihood.
 #[derive(Clone, Debug, Error)]
 pub enum LikelihoodError {
+    /// A term cannot be expressed as differentiable residuals.
+    #[error("likelihood term `{0}` does not support least-squares residuals")]
+    UnsupportedResidualTerm(String),
     /// A model could not be compiled for a likelihood term.
     #[error(transparent)]
     Compile(#[from] laddu_compile::CompileError),

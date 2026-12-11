@@ -28,6 +28,8 @@ pub use bounded::{
     IntervalDerivativeOrder, LikelihoodBounds, LikelihoodBoundsError, LikelihoodDifferentialBounds,
     LikelihoodEnclosure, LikelihoodSearchBounds, LikelihoodSearchEnclosure,
 };
+mod residuals;
+pub use residuals::{LikelihoodResiduals, ResidualEvaluation, ResidualTerm};
 
 #[cfg(test)]
 thread_local! {
@@ -290,6 +292,16 @@ pub trait LikelihoodTerm: Debug + Send + Sync {
         Ok(Box::new(move |domain, _| {
             Ok(LikelihoodDifferentialBounds::value(bounds(domain)?))
         }))
+    }
+
+    /// Prepare a differentiable residual representation of this resolved term.
+    ///
+    /// # Errors
+    /// Returns an error if this term lacks a residual formulation or cannot be prepared.
+    fn prepare_residuals(&self, _execution: &Execution) -> LikelihoodResult<ResidualTerm<'_>> {
+        Err(LikelihoodError::UnsupportedResidualTerm(
+            self.name().to_owned(),
+        ))
     }
 
     /// Stable built-in identity used by versioned fit-artifact binding.
@@ -1958,6 +1970,10 @@ impl RidgePenalty {
 }
 
 impl LikelihoodTerm for RidgePenalty {
+    fn prepare_residuals(&self, _execution: &Execution) -> LikelihoodResult<ResidualTerm<'_>> {
+        Ok(self.inner.prepare_parameter_residuals())
+    }
+
     fn prepare_bounds(&self) -> Result<LikelihoodEnclosure<'_>, LikelihoodBoundsError> {
         self.inner.prepare_parameter_bounds()
     }
@@ -2137,6 +2153,10 @@ impl GaussianPrior {
 }
 
 impl LikelihoodTerm for GaussianPrior {
+    fn prepare_residuals(&self, _execution: &Execution) -> LikelihoodResult<ResidualTerm<'_>> {
+        Ok(self.inner.prepare_parameter_residuals())
+    }
+
     fn prepare_bounds(&self) -> Result<LikelihoodEnclosure<'_>, LikelihoodBoundsError> {
         self.inner.prepare_parameter_bounds()
     }
@@ -2228,6 +2248,10 @@ impl GaussianLikelihoodTerm {
 }
 
 impl LikelihoodTerm for GaussianLikelihoodTerm {
+    fn prepare_residuals(&self, _execution: &Execution) -> LikelihoodResult<ResidualTerm<'_>> {
+        Ok(self.inner.prepare_parameter_residuals())
+    }
+
     fn prepare_bounds(&self) -> Result<LikelihoodEnclosure<'_>, LikelihoodBoundsError> {
         self.inner.prepare_parameter_bounds()
     }
@@ -2296,6 +2320,7 @@ impl LikelihoodTerm for GaussianLikelihoodTerm {
 #[derive(Clone)]
 pub struct GaussianNllTerm {
     name: LikelihoodName,
+    pull: Expr,
     squared_pull: CompiledModel,
     data: Dataset,
     prepared: Option<Arc<PreparedGaussianNll>>,
@@ -2382,6 +2407,7 @@ impl GaussianNllTerm {
         Ok(Self {
             name,
             squared_pull: CompiledModel::from_expr(&pull.norm_sqr())?,
+            pull,
             data: data.clone(),
             prepared: None,
         })
@@ -2395,6 +2421,10 @@ impl GaussianNllTerm {
 }
 
 impl LikelihoodTerm for GaussianNllTerm {
+    fn prepare_residuals(&self, execution: &Execution) -> LikelihoodResult<ResidualTerm<'_>> {
+        self.prepare_gaussian_residuals(execution)
+    }
+
     fn prepare_bounds(&self) -> Result<LikelihoodEnclosure<'_>, LikelihoodBoundsError> {
         self.prepare_gaussian_bounds()
     }
