@@ -609,11 +609,46 @@ mod tests {
 
     use approx::assert_relative_eq;
     use laddu_compile::CompiledModel;
-    use laddu_runtime::CpuBackend;
+    use laddu_runtime::{
+        CpuBackend,
+        interval::{EnclosureOps, Interval, IntervalModel, IntervalOps},
+    };
     use num::complex::Complex64;
 
     use super::*;
     use crate::{j, m};
+
+    #[test]
+    fn wigner_d_interval_preserves_the_shared_angle_and_phase_magnitude() {
+        let wigner = WignerDMatrix::new(j!(2), m!(1), m!(0)).unwrap();
+        let alpha = laddu_expr::event_scalar("alpha");
+        let beta = laddu_expr::event_scalar("beta");
+        let expression = wigner.D(alpha, beta, 0.0).norm_sqr();
+        let model = CompiledModel::from_expr(&expression).unwrap();
+        let angle = Interval::new(-4.0, 4.0);
+        let bounds = IntervalModel::prepare(&model)
+            .unwrap()
+            .bounds(&[], &[angle, angle])
+            .unwrap();
+
+        assert!(bounds.re.contains(0.0));
+        assert!(bounds.re.contains(3.0 / 8.0));
+        assert!(bounds.re.sup() < 0.47, "{}", bounds.re);
+    }
+
+    #[test]
+    fn wigner_d_interval_supports_complex_angles() {
+        let wigner = WignerDMatrix::new(j!(2), m!(1), m!(0)).unwrap();
+        let beta = laddu_expr::complex(0.0, laddu_expr::event_scalar("im_beta"));
+        let expression = wigner.D(0.0, beta, 0.0).norm_sqr();
+        let model = CompiledModel::from_expr(&expression).unwrap();
+        let bounds = IntervalModel::prepare(&model)
+            .unwrap()
+            .bounds(&[], &[Interval::from(2.0)])
+            .unwrap();
+
+        assert!(bounds.re.inf() > 1.0, "{}", bounds.re);
+    }
 
     fn evaluate(expr: Expr) -> Complex64 {
         let model = CompiledModel::from_expr(&expr).unwrap();
