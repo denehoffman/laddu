@@ -28,11 +28,7 @@ impl ProposalRng {
     pub(super) fn isotropic_direction(&mut self) -> RealVec3 {
         let cos_theta = 2.0 * self.uniform() - 1.0;
         let sin_theta = (1.0 - cos_theta * cos_theta).sqrt();
-        let phi = 2.0 * PI * self.uniform();
-        RealVec3::new(
-            sin_theta * phi.cos().clamp(-1.0, 1.0),
-            sin_theta * phi.sin().clamp(-1.0, 1.0),
-            cos_theta,
-        )
+        let (sin_phi, cos_phi) = azimuth::at(self.uniform());
+        RealVec3::new(sin_theta * cos_phi, sin_theta * sin_phi, cos_theta)
     }
 }

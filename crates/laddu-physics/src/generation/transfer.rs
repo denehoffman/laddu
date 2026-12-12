@@ -741,7 +741,7 @@ impl TwoBodyScattering {
             .sample(center - span, center + span, rng)?;
         let cos_theta = ((t - center) / span).clamp(-1.0, 1.0);
         let sin_theta = (1.0 - cos_theta * cos_theta).max(0.0).sqrt();
-        let phi = 2.0 * PI * rng.uniform();
+        let (sin_phi, cos_phi) = azimuth::at(rng.uniform());
         let z = incoming_com.vec3().unit()?;
         let seed = if z.z.abs() < 0.9 {
             RealVec3::new(0.0, 0.0, 1.0)
@@ -750,7 +750,7 @@ impl TwoBodyScattering {
         };
         let x = seed.cross(&z).unit()?;
         let y = z.cross(&x);
-        let direction = z * cos_theta + x * (sin_theta * phi.cos()) + y * (sin_theta * phi.sin());
+        let direction = z * cos_theta + x * (sin_theta * cos_phi) + y * (sin_theta * sin_phi);
         let paired = on_shell(direction, p_out, m3).boost(&beta);
         let other = on_shell(-direction, p_out, m4).boost(&beta);
         let mut result = vec![RealVec4::new(0.0, 0.0, 0.0, 0.0); 2];
