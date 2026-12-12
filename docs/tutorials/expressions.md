@@ -156,6 +156,39 @@ and an empty tuple gives a scalar.
 `ld.stack` adds an axis and `ld.concatenate` joins along an existing axis.
 `ld.block` takes a nested sequence of block rows.
 
+For complex vectors, `u @ v` computes $u^T v$, while `u.vdot(v)` computes
+$u^\dagger v$. For a unit vector `u`, `u.projector()` is the projector
+$uu^\dagger$. These operations give two ways to express the same scalar.
+
+```python
+u = ld.vector([0.6, 0.8j])
+a = ld.vector([ld.scalar("x"), 1j])
+dense = ld.Model(u.projector().quadratic_form(a))
+factored = ld.Model(u.vdot(a).norm_sqr())
+
+lo, hi = factored.evaluate_bounded(event_bounds={"scalars": {"x": (-2, 2)}}, real=True)
+assert lo == 0 and hi >= 4
+```
+
+Here $u^\dagger a=0.6x+0.8$ vanishes inside the interval. The squared norm
+gives a nonnegative lower bound directly. Bounded evaluation recognizes
+`u.projector().quadratic_form(a)` as the same squared overlap. With a rectangular
+factor `B`, `(B @ B.H).quadratic_form(a)` uses the squared vector norm
+`(B.H @ a).norm_sqr()`. The opposite orientation `B.H @ B` uses
+`(B @ a).norm_sqr()`. A weighted sum of projectors
+works in the same way, as in {doc}`polarized-photoproduction`.
+
+When a squared overlap contains the same scalar factor $g$ in every term,
+the interval evaluator also encloses $|g|^2 |\sum_j a_j|^2$. Conversely, it
+can distribute an explicit squared scale into a weighted sum of squared
+overlaps. It intersects the two bounds on each box. For example, a common
+resonance can give a tighter bound outside the overlap, while multiplying a
+complex phase into the coefficients can sharpen a cancellation inside.
+The factor may vanish, since neither calculation divides by it.
+
+For parameter
+boxes, dataset results, and domain errors see {doc}`execution`.
+
 For a tensor-product matrix `A.kron(B)`, calling
 `partial_trace((A.shape[0], B.shape[0]), axes=1)` traces out the second
 subsystem. Pass a sequence of axes to trace out several subsystems. The
