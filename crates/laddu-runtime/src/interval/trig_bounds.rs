@@ -7,7 +7,10 @@
 use laddu_expr::{BinaryOp, UnaryOp};
 use laddu_kernel::ir::{KernelInstruction, KernelValueId, KernelValueKind, ScalarKernelIr};
 
-use super::{ComplexBounds, EnclosureOps, Interval, IntervalOps, Value, finite_interval, real};
+use super::{
+    ComplexBounds, EnclosureOps, Interval, IntervalOps, Value, finite_interval, intersection,
+    limit_by_magnitude, real,
+};
 
 // The grid [-4, 4] covers an entire 2π period with exact dyadic endpoints.
 const CELL_COUNT: usize = 256;
@@ -312,9 +315,7 @@ impl TrigBounds {
 
         let magnitude = magnitude.filter(|x| finite_interval(*x));
         if let Some(radius) = magnitude {
-            let limit = radius.sup();
-            let coordinate = Interval::try_new(-limit, limit).expect("nonnegative magnitude");
-            value = intersection(value, ComplexBounds::new(coordinate, coordinate));
+            value = limit_by_magnitude(value, radius);
         }
         if let Some(slot) = self.phase_slots[index] {
             phases[slot] = PhaseCells::for_interval(value.re);
@@ -329,8 +330,4 @@ impl TrigBounds {
 fn evaluate(instruction: &KernelInstruction, workspace: &[Option<Value>], index: usize) -> Value {
     Value::evaluate(instruction, &[], &[], workspace, None, index)
         .expect("a trigonometric polynomial has no partial operations")
-}
-
-fn intersection(a: ComplexBounds, b: ComplexBounds) -> ComplexBounds {
-    ComplexBounds::new(a.re.intersection(b.re), a.im.intersection(b.im))
 }

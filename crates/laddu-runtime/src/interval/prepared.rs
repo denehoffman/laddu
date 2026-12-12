@@ -107,6 +107,7 @@ impl PreparedIntervalDataset {
                             index,
                         )
                         .ok()
+                        .map(|value| model.refine_factors(index, value, &cached))
                     } else {
                         None
                     };
@@ -218,7 +219,7 @@ impl PreparedIntervalDataset {
                         values[index] = Some(if let Some(Some(value)) = row.cached.get(index) {
                             value.clone()
                         } else {
-                            Value::evaluate(
+                            let value = Value::evaluate(
                                 &node.instruction,
                                 parameters,
                                 &row.events,
@@ -226,14 +227,13 @@ impl PreparedIntervalDataset {
                                 solve_rows,
                                 index,
                             )
-                            .map_err(|(operation, reason)| {
-                                IntervalError::Unresolved {
-                                    operation,
-                                    instruction: index,
-                                    row: Some(offset + i),
-                                    reason,
-                                }
-                            })?
+                            .map_err(|(operation, reason)| IntervalError::Unresolved {
+                                operation,
+                                instruction: index,
+                                row: Some(offset + i),
+                                reason,
+                            })?;
+                            self.model.refine_factors(index, value, values)
                         });
                     }
                     Ok::<_, IntervalError>(())

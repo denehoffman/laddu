@@ -114,6 +114,37 @@ fn atan2_bounds_enclose_signed_zero_point_values() {
 }
 
 #[test]
+fn prepared_overlaps_use_row_coefficients_and_preserve_derivatives() {
+    let x = Expr::from(parameter!("x"));
+    let y = Expr::from(parameter!("y"));
+    let g = complex(1.0, event_scalar("z"));
+    let a = Complex64::new(1.0, 1.0);
+    let b = a.conj();
+    let expr = g.norm_sqr() * (&x * a + &y * b).norm_sqr();
+    let model = Arc::new(prepare(&expr));
+    let schema = Arc::new(Schema::new(std::iter::empty::<&str>(), ["z"], false).unwrap());
+    let batch = EventBatch::from_events(
+        schema,
+        [1.0, -1.0].map(|z| OwnedEvent::new(vec![], vec![z])),
+    )
+    .unwrap();
+    let prepared = PreparedIntervalDataset::prepare(model, &Dataset::from_batch(batch)).unwrap();
+    let rows = prepared
+        .bounds_with_hessian(&[Interval::new(-1.0, 1.0); 2])
+        .unwrap();
+    for row in rows {
+        // Both rows have intensity 4(x²+y²) and Hessian 8I.
+        assert_eq!(row.value.re.bounds(), (0.0, 8.0));
+        for d in row.real_gradient.unwrap() {
+            assert!(d.contains(-8.0) && d.contains(8.0));
+        }
+        for (entry, expected) in row.real_hessian.unwrap().iter().zip([8.0, 0.0, 8.0]) {
+            assert!(entry.contains(expected));
+        }
+    }
+}
+
+#[test]
 fn atan2_bounds_widen_only_when_the_signed_zero_branch_is_possible() {
     let expression = atan2(event_scalar("y"), event_scalar("x"));
     let model = prepare(&expression);
