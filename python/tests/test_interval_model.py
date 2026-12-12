@@ -166,6 +166,28 @@ class IntervalModelTests(unittest.TestCase):
         with self.assertRaisesRegex(ld.IntervalDomainError, 'Div.*denominator'):
             ld.Model((weight * singular).quadratic_form(a)).evaluate_bounded(parameters={'w': 0})
 
+    def test_extract_common_complex_factors_including_zero_and_multiplicity(self) -> None:
+        g = ld.complex(ld.scalar('x'), ld.scalar('y'))
+        a, b = ld.scalar('a'), ld.scalar('b')
+        box = {'scalars': {'x': (-1, 1), 'y': (-1, 1), 'a': (1, 2), 'b': (1, 2)}}
+        # |g|² ranges up to 2 and |a-b|² up to 1. Both upper endpoints are attainable.
+        for f, upper in [(g * a - g * b, 2), (g * g * a - g * b * g, 4)]:
+            assert ld.Model(f.norm_sqr()).evaluate_bounded(event_bounds=box, real=True) == (0.0, upper)
+        # A shared reciprocal must still be evaluated on the source domain.
+        with self.assertRaisesRegex(ld.IntervalDomainError, 'Div.*denominator'):
+            ld.Model((a / g - b / g).norm_sqr()).evaluate_bounded(event_bounds=box)
+
+    def test_move_complex_scale_inside_overlap_to_resolve_a_rotation(self) -> None:
+        x, y = ld.scalar('x'), ld.scalar('y')
+        g = ld.complex(1, ld.scalar('z'))
+        u = ld.vector([1 - 1j, 1 + 1j])
+        a = ld.vector([x, y])
+        box = {'scalars': {'x': (-1, 1), 'y': (-1, 1), 'z': 1}}
+        # g times the overlap is 2ix + 2y. Enclosing the overlap first gives
+        # [0,16]. Moving g inside attains the exact [0,8] on this box.
+        for f in (g.norm_sqr() * u.projector().quadratic_form(a), u.vdot(g * a).norm_sqr()):
+            assert ld.Model(f).evaluate_bounded(event_bounds=box, real=True) == (0.0, 8.0)
+
     def test_normalized_overlap_conjugates_and_checks_the_divisor(self) -> None:
         x = ld.parameter('x', bounds=(-1.0, 1.0))
         a = ld.vector([1j, 3])

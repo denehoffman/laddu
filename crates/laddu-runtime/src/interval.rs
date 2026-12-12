@@ -11,9 +11,11 @@ use laddu_kernel::ir::{KernelInstruction, KernelValueClass, KernelValueId, Scala
 use maryada::{DComplexIntervalMatrix, DComplexIntervalVector};
 use thiserror::Error;
 
+mod common_factors;
 mod prepared;
 mod solve_rows;
 mod trig_bounds;
+use common_factors::CommonFactors;
 pub use prepared::{IntervalRowBounds, PreparedIntervalDataset};
 use solve_rows::SolveRows;
 use trig_bounds::{PhaseCells, TrigBounds};
@@ -63,6 +65,7 @@ pub struct IntervalModel {
     event_inputs: Vec<EventInput>,
     solve_rows: SolveRows,
     trig_bounds: Option<TrigBounds>,
+    common_factors: Option<CommonFactors>,
 }
 
 impl IntervalModel {
@@ -111,7 +114,9 @@ impl IntervalModel {
             .optimization_diagnostics()
             .is_some()
             .then(|| TrigBounds::new(&kernel));
+        let common_factors = trig_bounds.as_ref().map(|_| CommonFactors::new(&kernel));
         Ok(Self {
+            common_factors,
             kernel,
             params: model.params().clone(),
             event_inputs,
@@ -336,6 +341,13 @@ impl IntervalModel {
         Ok(())
     }
 
+    fn refine_factors(&self, index: usize, value: Value, values: &[Option<Value>]) -> Value {
+        match &self.common_factors {
+            Some(factors) => factors.refine(index, value, values),
+            None => value,
+        }
+    }
+
     fn evaluate(
         &self,
         parameters: &[Interval],
@@ -362,7 +374,7 @@ impl IntervalModel {
                 row,
                 reason,
             })?;
-            values[index] = Some(match &self.trig_bounds {
+            let value = match &self.trig_bounds {
                 Some(bounds) => bounds.refine(
                     index,
                     &node.instruction,
@@ -371,7 +383,8 @@ impl IntervalModel {
                     &mut workspace.phases,
                 ),
                 None => value,
-            });
+            };
+            values[index] = Some(self.refine_factors(index, value, values));
         }
         Ok(Value::at(values, self.kernel.root()).scalar())
     }
@@ -561,6 +574,15 @@ impl Value {
 
 fn real(value: Interval) -> ComplexBounds {
     ComplexBounds::new(value, Interval::ZERO)
+}
+
+fn intersection(a: ComplexBounds, b: ComplexBounds) -> ComplexBounds {
+    ComplexBounds::new(a.re.intersection(b.re), a.im.intersection(b.im))
+}
+
+fn limit_by_magnitude(value: ComplexBounds, radius: Interval) -> ComplexBounds {
+    let coordinate = Interval::new(-radius.sup(), radius.sup());
+    intersection(value, ComplexBounds::new(coordinate, coordinate))
 }
 
 fn includes_zero(value: ComplexBounds) -> bool {
