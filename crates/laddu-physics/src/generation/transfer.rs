@@ -94,10 +94,11 @@ impl TComponent {
                         slope,
                     ));
                 }
-                if slope.abs() < 1e-10 {
-                    return Ok(1.0 / (high - low));
-                }
-                Ok(slope * (slope * (t - low)).exp() / (slope * (high - low)).exp_m1())
+                Ok(transfer_density::exponential_density(
+                    slope,
+                    high - low,
+                    t - low,
+                ))
             }
             Self::Pole {
                 exchange_mass,
@@ -111,12 +112,7 @@ impl TComponent {
                         "invalid pole component for t interval [{low}, {high}]: exchange_mass={exchange_mass}, power={power}"
                     )));
                 }
-                let norm = if (power - 1.0).abs() < 1e-10 {
-                    (b / a).ln()
-                } else {
-                    (b.powf(1.0 - power) - a.powf(1.0 - power)) / (1.0 - power)
-                };
-                Ok(x.powf(-power) / norm)
+                Ok(transfer_density::pole_density(power, a, b, x))
             }
             Self::Histogram { ref histogram } => {
                 let density = Self::histogram_density(histogram)?;
@@ -126,179 +122,6 @@ impl TComponent {
                     )));
                 }
                 Ok(density.density_inclusive(low, high, t))
-            }
-        }
-    }
-
-    #[allow(dead_code)]
-    fn proven_density_floor(&self, maximum_width: f64, maximum_t: f64) -> LadduPhysicsResult<f64> {
-        if !maximum_width.is_finite() || maximum_width <= 0.0 {
-            return Err(LadduPhysicsError::invalid_relation(
-                "proven t-density bound requires a finite positive support width",
-            ));
-        }
-        match self {
-            Self::Uniform => Ok((Interval::ONE / maximum_width).inf()),
-            Self::Exponential { slope } => {
-                if !slope.is_finite() {
-                    return Err(LadduPhysicsError::invalid_value(
-                        "exponential t slope",
-                        "finite",
-                        slope,
-                    ));
-                }
-                let magnitude = slope.abs();
-                if magnitude < 1e-10 {
-                    Ok((Interval::ONE / maximum_width).inf())
-                } else {
-                    let magnitude = Interval::from(magnitude);
-                    let denominator = (magnitude * maximum_width).exp() - 1.0;
-                    Ok((magnitude / denominator).inf())
-                }
-            }
-            Self::Pole {
-                exchange_mass,
-                power,
-            } => {
-                if !exchange_mass.is_finite()
-                    || *exchange_mass < 0.0
-                    || !power.is_finite()
-                    || *power <= 0.0
-                {
-                    return Err(LadduPhysicsError::invalid_relation(
-                        "pole mass and power must be finite, with nonnegative mass and positive power",
-                    ));
-                }
-                // For x = m_ex^2 - t > 0, q(t) is proportional to x^-p.
-                // Over any interval of width W, min(q) >= (a / b)^p / W,
-                // where a and b are the smallest and largest possible x.
-                let a = Interval::from(*exchange_mass).sqr() - maximum_t;
-                if !a.inf().is_finite() || a.inf() <= 0.0 {
-                    return Ok(0.0);
-                }
-                let ratio = a / (a + maximum_width);
-                Ok((ratio.pow(Interval::from(*power)) / maximum_width).inf())
-            }
-            Self::Histogram { histogram } => {
-                let total = histogram
-                    .counts()
-                    .iter()
-                    .fold(Interval::ZERO, |sum, count| sum + *count);
-                let minimum_height = histogram
-                    .counts()
-                    .iter()
-                    .zip(histogram.bin_edges().windows(2))
-                    .filter(|(count, _)| **count > 0.0)
-                    .map(|(count, edges)| {
-                        Interval::from(*count)
-                            / (Interval::from(edges[1]) - Interval::from(edges[0]))
-                    })
-                    .reduce(IntervalOps::min)
-                    .unwrap_or(Interval::EMPTY);
-                let floor = minimum_height / total;
-                if !floor.inf().is_finite() || floor.inf() <= 0.0 {
-                    return Err(LadduPhysicsError::invalid_relation(
-                        "histogram t density has no positive finite support",
-                    ));
-                }
-                Ok(floor.inf())
-            }
-        }
-    }
-
-    fn proven_density_floor_on_interval(
-        &self,
-        support_low: f64,
-        support_high: f64,
-        local_low: f64,
-        local_high: f64,
-    ) -> LadduPhysicsResult<f64> {
-        if !support_low.is_finite()
-            || !support_high.is_finite()
-            || !local_low.is_finite()
-            || !local_high.is_finite()
-            || support_high <= support_low
-            || local_high < local_low
-        {
-            return Err(LadduPhysicsError::invalid_relation(
-                "local t-density bound requires finite ordered support intervals",
-            ));
-        }
-        let width = support_high - support_low;
-        match *self {
-            Self::Uniform => Ok((Interval::ONE / width).inf()),
-            Self::Exponential { slope } => {
-                if !slope.is_finite() {
-                    return Err(LadduPhysicsError::invalid_value(
-                        "exponential t slope",
-                        "finite",
-                        slope,
-                    ));
-                }
-                if slope.abs() < 1e-10 {
-                    return Ok((Interval::ONE / width).inf());
-                }
-                let slope = Interval::from(slope);
-                let denominator = (slope * width).exp() - 1.0;
-                let endpoint = if slope.inf() >= 0.0 {
-                    local_low
-                } else {
-                    local_high
-                };
-                let density = slope * (slope * (endpoint - support_low)).exp() / denominator;
-                Ok(density.inf())
-            }
-            Self::Pole {
-                exchange_mass,
-                power,
-            } => {
-                if !exchange_mass.is_finite()
-                    || exchange_mass < 0.0
-                    || !power.is_finite()
-                    || power <= 0.0
-                {
-                    return Err(LadduPhysicsError::invalid_relation(
-                        "pole mass and power must be finite, with nonnegative mass and positive power",
-                    ));
-                }
-                let pole = Interval::from(exchange_mass).sqr();
-                let a = pole - support_high;
-                let b = pole - support_low;
-                if a.inf() <= 0.0 {
-                    return Ok(0.0);
-                }
-                let norm = if (power - 1.0).abs() < 1e-10 {
-                    (b / a).log()
-                } else {
-                    (b.pow(Interval::from(1.0 - power)) - a.pow(Interval::from(1.0 - power)))
-                        / (1.0 - power)
-                };
-                let x = pole - local_low;
-                Ok((x.pow(Interval::from(-power)) / norm).inf())
-            }
-            Self::Histogram { ref histogram } => {
-                let total = histogram
-                    .counts()
-                    .iter()
-                    .fold(Interval::ZERO, |sum, count| sum + *count);
-                let minimum_height = histogram
-                    .counts()
-                    .iter()
-                    .zip(histogram.bin_edges().windows(2))
-                    .filter(|(count, edges)| {
-                        **count > 0.0 && edges[1] >= local_low && edges[0] <= local_high
-                    })
-                    .map(|(count, edges)| {
-                        Interval::from(*count)
-                            / (Interval::from(edges[1]) - Interval::from(edges[0]))
-                    })
-                    .reduce(IntervalOps::min)
-                    .unwrap_or(Interval::EMPTY);
-                let floor = minimum_height / total;
-                if !floor.inf().is_finite() || floor.inf() <= 0.0 {
-                    return Ok(0.0);
-                }
-                Ok(floor.inf())
             }
         }
     }
@@ -442,6 +265,11 @@ impl TDistribution {
             ));
         }
         let sum: f64 = self.components.iter().map(|(weight, _)| weight).sum();
+        if !sum.is_finite() {
+            return Err(LadduPhysicsError::invalid_relation(
+                "transfer mixture weight sum must be finite",
+            ));
+        }
         Ok(sum)
     }
 
@@ -474,6 +302,16 @@ impl TDistribution {
         let t = self.components[selected]
             .1
             .sample(low, high, rng.uniform())?;
+        if !t.is_finite() {
+            return Err(LadduPhysicsError::invalid_value(
+                "sampled transfer",
+                "finite",
+                t,
+            ));
+        }
+        // Inverse-CDF roundoff at either endpoint must respect the same
+        // clipped support the proof partitions.
+        let t = t.clamp(low, high);
         let mut density = 0.0;
         for (weight, component) in &self.components {
             let component_density = component.density(low, high, t)?;
@@ -496,66 +334,6 @@ impl TDistribution {
         Ok((t, density))
     }
 
-    #[allow(dead_code)]
-    fn proven_density_floor(&self, maximum_width: f64, maximum_t: f64) -> LadduPhysicsResult<f64> {
-        let normalization = self.normalization()?;
-        let mut everywhere_floor = Interval::ZERO;
-        let mut selected_floor = f64::INFINITY;
-        for (weight, component) in &self.components {
-            let weighted_floor = (Interval::from(*weight / normalization)
-                * component.proven_density_floor(maximum_width, maximum_t)?)
-            .inf();
-            if matches!(component, TComponent::Histogram { .. }) {
-                selected_floor = selected_floor.min(weighted_floor);
-            } else {
-                everywhere_floor += weighted_floor;
-            }
-        }
-        if everywhere_floor.inf() > 0.0 {
-            Ok(everywhere_floor.inf())
-        } else {
-            Ok(selected_floor)
-        }
-    }
-
-    fn proven_density_floor_on_interval(
-        &self,
-        support_low: Interval,
-        support_high: Interval,
-        local_low: Interval,
-        local_high: Interval,
-    ) -> LadduPhysicsResult<f64> {
-        let normalization = self.normalization()?;
-        let mut everywhere_floor = Interval::ZERO;
-        let mut selected_floor = f64::INFINITY;
-        for (weight, component) in &self.components {
-            let component_floor = component.proven_density_floor_on_interval(
-                support_low.inf(),
-                support_high.sup(),
-                local_low.inf(),
-                local_high.sup(),
-            )?;
-            let weighted_floor = (Interval::from(*weight / normalization) * component_floor).inf();
-            if matches!(component, TComponent::Histogram { .. }) {
-                // Histogram-only mixtures are supported on the union of
-                // their positive bins. A component with no support in this
-                // local box must not erase another component's valid region.
-                if weighted_floor > 0.0 {
-                    selected_floor = selected_floor.min(weighted_floor);
-                }
-            } else {
-                everywhere_floor += weighted_floor;
-            }
-        }
-        if everywhere_floor.inf() > 0.0 {
-            Ok(everywhere_floor.inf())
-        } else if selected_floor.is_finite() {
-            Ok(selected_floor)
-        } else {
-            Ok(0.0)
-        }
-    }
-
     fn proven_piecewise_regions(&self) -> usize {
         self.components
             .iter()
@@ -570,13 +348,6 @@ impl TDistribution {
             .sum::<usize>()
             .max(1)
     }
-
-    fn has_pole_singularity_on(&self, support_high: Interval) -> bool {
-        self.components.iter().any(|(_, component)| {
-            matches!(component, TComponent::Pole { exchange_mass, .. }
-                if exchange_mass * exchange_mass <= support_high.sup())
-        })
-    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -586,6 +357,21 @@ pub struct TwoBodyScattering {
     incoming_edge: String,
     outgoing_edge: String,
     distribution: TDistribution,
+}
+
+/// Scattering kinematics and proposal correction on a transfer subdomain.
+#[doc(hidden)]
+pub struct ProvenScattering {
+    /// Incoming edge that defines the CM polar axis.
+    pub paired_in: usize,
+    /// Outgoing edge whose angle is specified by the transfer.
+    pub paired_out: usize,
+    /// Outgoing CM momentum magnitude.
+    pub momentum: Interval,
+    /// Cosine of the scattering angle in the CM frame.
+    pub cos_theta: Interval,
+    /// Correction for the sampled transfer density.
+    pub weight: Interval,
 }
 
 impl TwoBodyScattering {
@@ -598,9 +384,8 @@ impl TwoBodyScattering {
             .any(|(_, component)| matches!(component, TComponent::Uniform))
     }
 
-    /// Encloses the binary64 scattering weight using the uniform contributions
-    /// to the mixture density. Other components have nonnegative density on
-    /// every successful proposal.
+    /// Enclose the scattering weight over the entire transfer support,
+    /// including every component of the proposal mixture.
     #[doc(hidden)]
     pub fn proven_weight_from_uniform_floor(
         &self,
@@ -608,17 +393,33 @@ impl TwoBodyScattering {
         incoming: [(&str, Interval); 2],
         outgoing: [(&str, Interval); 2],
     ) -> LadduPhysicsResult<Interval> {
-        let paired_mass = |edges: [(&str, Interval); 2], name: &str| {
+        Ok(self
+            .proven_scattering(root, incoming, outgoing, Interval::new(0., 1.))?
+            .weight)
+    }
+
+    /// Enclose a fraction of the clipped physical transfer support, independent
+    /// of which mixture component produced the sample.
+    #[doc(hidden)]
+    pub fn proven_scattering(
+        &self,
+        root: Interval,
+        incoming: [(&str, Interval); 2],
+        outgoing: [(&str, Interval); 2],
+        fraction: Interval,
+    ) -> LadduPhysicsResult<ProvenScattering> {
+        let paired = |edges: [(&str, Interval); 2], name: &str| {
             edges
-                .into_iter()
-                .find(|(edge, _)| *edge == name)
-                .map(|(_, mass)| mass)
+                .iter()
+                .position(|(edge, _)| *edge == name)
                 .ok_or_else(|| {
                     LadduPhysicsError::invalid_relation(format!("unknown t-pairing edge `{name}`"))
                 })
         };
-        let m1 = paired_mass(incoming, &self.incoming_edge)?;
-        let m3 = paired_mass(outgoing, &self.outgoing_edge)?;
+        let paired_in = paired(incoming, &self.incoming_edge)?;
+        let paired_out = paired(outgoing, &self.outgoing_edge)?;
+        let m1 = incoming[paired_in].1;
+        let m3 = outgoing[paired_out].1;
         let p_in = proven_two_body_momentum(root, incoming[0].1, incoming[1].1);
         let p_out = proven_two_body_momentum(root, outgoing[0].1, outgoing[1].1);
         let e1 = (m1.sqr() + p_in.sqr()).sqrt();
@@ -637,23 +438,38 @@ impl TwoBodyScattering {
             .map_or(high, |limit| high.min(limit.into()));
         let width = (high - low).intersection(Interval::new(0.0, f64::INFINITY));
         if width.is_empty() || width.sup() <= 0.0 {
-            return Ok(Interval::EMPTY);
+            return Ok(ProvenScattering {
+                paired_in,
+                paired_out,
+                momentum: p_out,
+                cos_theta: Interval::EMPTY,
+                weight: Interval::EMPTY,
+            });
         }
-        let total = self.distribution.normalization()?;
-        let uniform = width.recip();
-        let mut density = Interval::ZERO;
-        let mut all_uniform = true;
-        for (weight, component) in &self.distribution.components {
-            if matches!(component, TComponent::Uniform) {
-                density += (*weight / total) * uniform;
-            } else {
-                all_uniform = false;
-            }
+        let t = (low + fraction * width).intersection(Interval::new(low.inf(), high.sup()));
+        let cos_theta = if span.contains(0.0) {
+            Interval::new(-1.0, 1.0)
+        } else {
+            ((t - center) / span).max((-1.0).into()).min(Interval::ONE)
+        };
+        let density = self.distribution.density_on_box(low, high, fraction, t)?;
+        if density.inf() <= 0.0 && density.sup() > 0.0 {
+            return Err(LadduPhysicsError::invalid_relation(format!(
+                "no positive transfer-mixture density floor for t in {t} on this box"
+            )));
         }
-        if !all_uniform {
-            density = Interval::new(density.inf(), f64::INFINITY);
-        }
-        Ok(Interval::ONE / ((16.0 * PI) * root * p_in * density))
+        let weight = if density.sup() == 0. {
+            Interval::EMPTY
+        } else {
+            Interval::ONE / ((16.0 * PI) * root * p_in * density)
+        };
+        Ok(ProvenScattering {
+            paired_in,
+            paired_out,
+            momentum: p_out,
+            cos_theta,
+            weight,
+        })
     }
 
     /// Construct a `t`-exchange proposal for the named edge pairing.
@@ -788,68 +604,14 @@ impl TwoBodyScattering {
         outgoing: [(&str, Interval); 2],
         transfer: Interval,
     ) -> LadduPhysicsResult<Interval> {
-        let paired_in = incoming
-            .iter()
-            .position(|(name, _)| *name == self.incoming_edge)
-            .ok_or_else(|| {
-                LadduPhysicsError::invalid_relation(format!(
-                    "unknown incoming t-pairing edge `{}`",
-                    self.incoming_edge
-                ))
-            })?;
-        let paired_out = outgoing
-            .iter()
-            .position(|(name, _)| *name == self.outgoing_edge)
-            .ok_or_else(|| {
-                LadduPhysicsError::invalid_relation(format!(
-                    "unknown outgoing t-pairing edge `{}`",
-                    self.outgoing_edge
-                ))
-            })?;
-        let incoming_masses = [incoming[0].1, incoming[1].1];
-        let outgoing_masses = [outgoing[0].1, outgoing[1].1];
-        let p_in = proven_two_body_momentum(root_s, incoming_masses[0], incoming_masses[1]);
-        let p_out = proven_two_body_momentum(root_s, outgoing_masses[0], outgoing_masses[1]);
-        let m1 = incoming_masses[paired_in];
-        let m3 = outgoing_masses[paired_out];
-        let e1 = (m1.sqr() + p_in.sqr()).sqrt();
-        let e3 = (m3.sqr() + p_out.sqr()).sqrt();
-        let center = m1.sqr() + m3.sqr() - 2.0 * e1 * e3;
-        let span = 2.0 * p_in * p_out;
-        let physical_low = center - span;
-        let physical_high = center + span;
-        let support_low = self
-            .distribution
-            .t_min
-            .map_or(physical_low, |t_min| physical_low.max(t_min.into()));
-        let support_high = self
-            .distribution
-            .t_max
-            .map_or(physical_high, |t_max| physical_high.min(t_max.into()));
-        let support_width = support_high - support_low;
-        if support_width.is_empty() || support_width.sup() <= 0.0 {
-            return Ok(Interval::EMPTY);
-        }
-        let transfer_t = support_low + transfer * support_width;
-        let density_floor = self.distribution.proven_density_floor_on_interval(
-            support_low,
-            support_high,
-            transfer_t,
-            transfer_t,
-        )?;
-        if !density_floor.is_finite() || density_floor <= 0.0 {
-            if !self.distribution.has_pole_singularity_on(support_high) {
-                // A histogram subdomain can lie entirely in a zero-density
-                // gap. Such a box contributes no valid proposals and is
-                // safely discarded by the branch-and-bound evaluator.
-                return Ok(Interval::EMPTY);
-            }
-            return Err(LadduPhysicsError::invalid_relation(
-                "momentum-transfer proposal has no finite positive local density floor",
-            ));
-        }
-        let result = Interval::ONE / (16.0 * PI * root_s * p_in * density_floor);
-        Ok(Interval::new(0.0, result.sup()))
+        let weight = self
+            .proven_scattering(root_s, incoming, outgoing, transfer)?
+            .weight;
+        Ok(if weight.is_empty() {
+            weight
+        } else {
+            Interval::new(0.0, weight.sup())
+        })
     }
 
     #[doc(hidden)]
@@ -862,7 +624,7 @@ fn proven_two_body_momentum(parent: Interval, first: Interval, second: Interval)
     let parent_squared = parent.sqr();
     let radicand =
         (parent_squared - (first + second).sqr()) * (parent_squared - (first - second).sqr());
-    radicand.sqrt() / (2.0 * parent)
+    radicand.max(Interval::ZERO).sqrt() / (2.0 * parent)
 }
 
 #[cfg(test)]
@@ -1092,47 +854,99 @@ mod tests {
     fn local_histogram_density_distinguishes_gaps_and_positive_bins() {
         let histogram =
             Histogram::new(vec![1.0, 0.0, 3.0, 2.0], vec![-8.0, -4.0, -2.0, -0.5, 0.0]).unwrap();
-        let component = TComponent::Histogram {
-            histogram: histogram.clone(),
+        let local_density = |distribution: TDistribution, lo, hi| {
+            let t = Interval::new(lo, hi);
+            distribution
+                .density_on_box((-8.).into(), 0.0.into(), (t + 8.) / 8., t)
+                .unwrap()
         };
-        let gap = component
-            .proven_density_floor_on_interval(-8.0, 0.0, -3.9, -2.1)
-            .unwrap();
-        let positive = component
-            .proven_density_floor_on_interval(-8.0, 0.0, -1.9, -0.6)
-            .unwrap();
-        assert_eq!(gap, 0.0);
-        assert!(positive.is_finite() && positive > 0.0);
-
+        assert_eq!(
+            local_density(TDistribution::histogram(histogram.clone()), -3.9, -2.1),
+            Interval::ZERO
+        );
+        let positive = local_density(TDistribution::histogram(histogram.clone()), -1.9, -0.6);
+        assert!(positive.inf() > 0.0);
         let mixture = TDistribution::mixture([
             (0.5, TComponent::Uniform),
             (0.5, TComponent::Histogram { histogram }),
         ]);
-        let mixture_gap = mixture
-            .proven_density_floor_on_interval(
-                Interval::from(-8.0),
-                Interval::from(0.0),
-                Interval::from(-3.9),
-                Interval::from(-2.1),
-            )
-            .unwrap();
-        assert!(mixture_gap.is_finite() && mixture_gap > 0.0);
-
+        let gap = local_density(mixture.clone(), -3.9, -2.1);
+        assert!(gap.contains(0.5 / 8.));
+        assert!(local_density(mixture, -1.9, -0.6).inf() > gap.sup());
         let left = Histogram::new(vec![1.0, 0.0], vec![-4.0, -2.0, 0.0]).unwrap();
         let right = Histogram::new(vec![0.0, 1.0], vec![-4.0, -2.0, 0.0]).unwrap();
         let complementary = TDistribution::mixture([
             (0.5, TComponent::Histogram { histogram: left }),
             (0.5, TComponent::Histogram { histogram: right }),
         ]);
-        let left_only = complementary
-            .proven_density_floor_on_interval(
-                Interval::from(-4.0),
-                Interval::from(0.0),
-                Interval::from(-3.9),
-                Interval::from(-2.1),
-            )
-            .unwrap();
-        assert!(left_only.is_finite() && left_only > 0.0);
+        let both = local_density(complementary, -3.9, -0.1);
+        assert!(both.inf() > 0. && both.contains(0.25));
+    }
+
+    #[test]
+    fn local_mixture_bounds_enclose_sampled_densities_on_moving_support() {
+        let hist = Histogram::new(vec![1., 0., 2.], vec![-4., -2., -1., 0.]).unwrap();
+        for slope in [-4., -1e-10, 0., 1e-10, 4.] {
+            for power in [0.7, 1., 1. + 2e-10, 2.] {
+                let mixture = TDistribution::mixture([
+                    (1., TComponent::Uniform),
+                    (3., TComponent::Exponential { slope }),
+                    (
+                        2.,
+                        TComponent::Pole {
+                            exchange_mass: 0.4,
+                            power,
+                        },
+                    ),
+                    (
+                        4.,
+                        TComponent::Histogram {
+                            histogram: hist.clone(),
+                        },
+                    ),
+                ]);
+                let mut rng = ProposalRng::new(61);
+                for _ in 0..128 {
+                    let lo = -3.9 + rng.uniform();
+                    let hi = -0.7 + 0.6 * rng.uniform();
+                    let (t, q) = mixture.sample(lo, hi, &mut rng).unwrap();
+                    let fraction = (Interval::from(t) - lo) / (Interval::from(hi) - lo);
+                    for delta in [0., 0.03] {
+                        let low = Interval::new(lo - delta, lo + delta);
+                        let high = Interval::new(hi - delta, hi + delta);
+                        let local = low + fraction * (high - low);
+                        let enclosure = mixture.density_on_box(low, high, fraction, local).unwrap();
+                        assert!(
+                            enclosure.contains(q),
+                            "{q} outside {enclosure}, t={t}, slope={slope}, power={power}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn full_mixture_matches_the_normalized_exponential_and_pole_densities() {
+        // Support [-2,0], a unit-mass pole, p=2: integral of (1-t)^-2 is 2/3.
+        let mixture = TDistribution::mixture([
+            (2., TComponent::Exponential { slope: 2. }),
+            (
+                3.,
+                TComponent::Pole {
+                    exchange_mass: 1.,
+                    power: 2.,
+                },
+            ),
+        ]);
+        for t in [-2.0_f64, -1.0, -0.5, 0.0] {
+            let expected = 0.4 * 2.0 * (2.0 * (t + 2.0)).exp() / 4.0_f64.exp_m1()
+                + 0.6 * 1.5 / (1.0 - t).powi(2);
+            let q = mixture
+                .density_on_box((-2.).into(), 0.0.into(), ((t + 2.) / 2.).into(), t.into())
+                .unwrap();
+            assert!(q.contains(expected) && q.wid() < 1e-12);
+        }
     }
 
     #[test]

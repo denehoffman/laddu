@@ -51,6 +51,7 @@ laddu-memory = { version = "0.33.0", path = "crates/laddu-memory" } # x-release-
 laddu-physics = { version = "0.33.0", path = "crates/laddu-physics" } # x-release-please-version
 laddu-runtime = { version = "0.33.0", path = "crates/laddu-runtime" } # x-release-please-version
 laddu-wgpu = { version = "0.33.0", path = "crates/laddu-wgpu" } # x-release-please-version
+libm = "=0.2.16"
 maryada = "0.3.0"
 mpi = { version = "0.8.2", features = ["complex"] }
 mpi_test = "0.1.1"

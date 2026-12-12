@@ -15,6 +15,7 @@ use crate::{
 
 mod azimuth;
 mod density;
+mod transfer_density;
 
 #[doc(hidden)]
 pub use azimuth::proven_azimuth;
