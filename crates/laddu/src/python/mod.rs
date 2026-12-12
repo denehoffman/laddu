@@ -235,7 +235,7 @@ macro_rules! laddu_python_module {
             #[pymodule_export]
             use $crate::python::error::LadduError;
             #[pymodule_export]
-            use $crate::python::interval::IntervalDomainError;
+            use $crate::python::interval::{IntervalDomainError, MatrixVerificationError};
             #[pymodule_export]
             use $crate::python::error::{BootstrapFitError, FitDomainError};
             #[pymodule_export]
@@ -250,7 +250,7 @@ macro_rules! laddu_python_module {
             use $crate::python::fit::PyBoundedFitConfig as BoundedFitConfig;
             #[pymodule_export]
             use $crate::python::expr::{
-                PyExpr as Expr, acos, atan2, block, cis, complex, concatenate, cparameter, diag,
+                PyExpr as Expr, PyMatrixChecks as MatrixChecks, acos, atan2, block, cis, complex, concatenate, cparameter, diag,
                 dot, eye, matmul, matrix, matvec, ones, parameter, polar_complex, scalar, solve,
                 stack, vector, zeros,
             };

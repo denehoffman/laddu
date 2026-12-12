@@ -20,8 +20,30 @@ create_exception!(
     "An enclosure could not be verified on the supplied interval box."
 );
 
+create_exception!(
+    laddu,
+    MatrixVerificationError,
+    IntervalDomainError,
+    "A requested matrix property failed verification."
+);
+
+pub(super) fn matrix_verification_error(
+    error: laddu_runtime::interval::MatrixVerificationError,
+) -> PyErr {
+    let result = MatrixVerificationError::new_err(error.to_string());
+    Python::attach(|py| {
+        let value = result.value(py);
+        value.setattr("property", error.property)?;
+        value.setattr("matrix", error.matrix)?;
+        value.setattr("row", error.row)?;
+        value.setattr("outcome", error.outcome.to_string())
+    })
+    .map_or_else(|attr_error| attr_error, |()| result)
+}
+
 fn interval_error(error: IntervalError) -> PyErr {
     match error {
+        IntervalError::MatrixVerification(error) => matrix_verification_error(error),
         IntervalError::Unresolved { .. } => IntervalDomainError::new_err(error.to_string()),
         _ => to_py_err(error),
     }

@@ -189,6 +189,28 @@ The factor may vanish, since neither calculation divides by it.
 For parameter
 boxes, dataset results, and domain errors see {doc}`execution`.
 
+### Verify square matrices
+
+Use the same checks object at construction or on a matrix expression.
+
+```python
+checks = ld.MatrixChecks(psd=True, trace=1)
+rho = ld.matrix([[0.5, 0], [0, 0.5]], verify=checks)
+rho = (ld.eye(2) / 2).verify(checks)
+```
+
+The available checks are `hermitian`, `psd`, `pd`, `trace`, and `unitary`.
+A Boolean flag requests a check when true. Positive definiteness implies
+positive semidefiniteness, and both require a Hermitian matrix. A trace
+target specifies exact equality. Apply checks to the final matrix after
+scaling or editing its entries.
+
+Bounded evaluation and certified generation require each property to hold
+throughout the input box. `MatrixVerificationError` reports the property,
+optional matrix name, optional dataset row, and whether the check was
+`violated` or `inconclusive`. Point evaluation uses the ordinary numerical
+expression. See {doc}`polarized-photoproduction` for a verified density matrix.
+
 For a tensor-product matrix `A.kron(B)`, calling
 `partial_trace((A.shape[0], B.shape[0]), axes=1)` traces out the second
 subsystem. Pass a sequence of axes to trace out several subsystems. The

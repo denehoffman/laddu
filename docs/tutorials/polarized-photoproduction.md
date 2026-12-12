@@ -82,6 +82,7 @@ rho_gamma = 0.5 * ld.matrix(
         [-polarization * ld.cis(2.0 * polarization_angle), 1.0],
     ]
 )
+rho_gamma = rho_gamma.verify(ld.MatrixChecks(psd=True, trace=1))
 helicity_amplitudes = ld.vector([amplitude_plus, amplitude_minus])
 intensity = rho_gamma.quadratic_form(helicity_amplitudes)
 model = ld.Model(intensity)
@@ -90,11 +91,47 @@ model = ld.Model(intensity)
 This contraction preserves interference between photon helicities. Adding
 their intensities would discard the off-diagonal polarization information.
 
+During certified generation, laddu verifies these properties on each
+proposal box and uses them in the intensity enclosure. In this example
+$0\le P_\gamma\le1$ is enough for PSD over the entire azimuth range.
+Verify the final scaled matrix because its trace is one.
+
+## Linear and circular beam polarization
+
+Use the same check when the beam has circular polarization. In the helicity
+order $(+,-)$, a positive circular polarization $P_C$ favors positive
+helicity.
+
+$$
+\rho^\gamma=\frac12
+\begin{pmatrix}
+1+P_C & -P_L e^{-2i\Phi}\\
+-P_L e^{2i\Phi} & 1-P_C
+\end{pmatrix}.
+$$
+
+```python
+circular = ld.scalar("beam_circular_polarization")
+rho_gamma = (0.5 * ld.matrix(
+    [
+        [1.0 + circular, -polarization * ld.cis(-2.0 * polarization_angle)],
+        [-polarization * ld.cis(2.0 * polarization_angle), 1.0 - circular],
+    ]
+)).verify(ld.MatrixChecks(psd=True, trace=1))
+
+model = ld.Model(rho_gamma.quadratic_form(helicity_amplitudes))
+```
+
+The eigenvalues are $(1\pm\sqrt{P_L^2+P_C^2})/2$. The joint support must
+satisfy $P_L^2+P_C^2\le1$. For example, independent sources with
+$P_L\in[0.25,0.75]$, $P_C\in[-0.5,0.5]$, and $\Phi\in[0,\pi]$ satisfy
+this condition everywhere on their box. For pure circular polarization,
+$P_L=0$ and $P_C=\pm1$ select the corresponding helicity intensity.
+See [Glazier and Mathieu, Appendix A](https://arxiv.org/html/2509.18827v2#A2).
+
 ## Expose the same intensity as a sum of squares
 
-For point evaluation the dense matrix above is convenient. For an interval
-enclosure, expanding its interference term can give a negative lower endpoint
-because the same amplitude occurs in several entries of the contraction.
+For linear polarization, a second construction can give a tighter envelope.
 Write the two polarization modes as columns $u_i$ with weights $w_i$. Then
 
 $$

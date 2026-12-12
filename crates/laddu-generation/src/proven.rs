@@ -7,7 +7,7 @@ use std::{
 };
 
 use laddu_expr::{BinaryOp, ExprGraph, ExprId, ExprNode, P4Component};
-use laddu_runtime::interval::{EventInput, IntervalModel};
+use laddu_runtime::interval::{EventInput, IntervalError, IntervalModel};
 
 use super::*;
 
@@ -226,7 +226,10 @@ impl CertifiedModel {
         let intensity = self
             .model
             .bounds(&self.parameters, inputs)
-            .map_err(|error| GenerationError::Model(error.to_string()))?
+            .map_err(|error| match error {
+                IntervalError::MatrixVerification(error) => error.into(),
+                error => GenerationError::Model(error.to_string()),
+            })?
             .re;
         if !finite(intensity) || intensity.inf() < 0.0 {
             return Err(GenerationError::Model(format!(
@@ -254,7 +257,10 @@ impl CertifiedModel {
         let intensity = self
             .model
             .bounds(&self.parameters, &inputs)
-            .map_err(|error| GenerationError::Model(format!("proposal {}: {error}", event.index)))?
+            .map_err(|error| match error {
+                IntervalError::MatrixVerification(error) => error.into(),
+                error => GenerationError::Model(format!("proposal {}: {error}", event.index)),
+            })?
             .re;
         let weight = (intensity * event.proposal_weight).intersection(envelope);
         if !finite(weight) || weight.inf() < 0.0 {

@@ -238,7 +238,19 @@ impl PreparedIntervalDataset {
                     }
                     Ok::<_, IntervalError>(())
                 };
-                evaluate(&self.primal_steps, primal, &mut values)?;
+                if self.model.matrix_checks.is_some() {
+                    let mut workspace = self.model.workspace();
+                    self.model.evaluate(
+                        parameters,
+                        &row.events,
+                        &mut workspace,
+                        Some(offset + i),
+                        solve_rows,
+                    )?;
+                    values[..primal.len()].clone_from_slice(&workspace.values);
+                } else {
+                    evaluate(&self.primal_steps, primal, &mut values)?;
+                }
                 let value = Value::at(&values, self.model.kernel.root()).scalar();
                 let real_gradient = gradient.and_then(|kernel| {
                     if self

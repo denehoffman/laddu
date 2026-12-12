@@ -96,7 +96,14 @@ impl LikelihoodBoundsError {
     pub fn is_unresolved(&self) -> bool {
         matches!(
             self,
-            Self::Unresolved(_) | Self::Model(IntervalError::Unresolved { .. })
+            Self::Unresolved(_)
+                | Self::Model(IntervalError::Unresolved { .. })
+                | Self::Model(IntervalError::MatrixVerification(
+                    laddu_runtime::interval::MatrixVerificationError {
+                        outcome: laddu_runtime::interval::MatrixVerificationOutcome::Inconclusive,
+                        ..
+                    }
+                ))
         )
     }
 }

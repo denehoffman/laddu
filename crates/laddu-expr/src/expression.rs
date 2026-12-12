@@ -954,12 +954,49 @@ pub enum ExprSourceKind {
     LinearAlgebra,
 }
 
+/// Exact properties to verify on every input box of a bounded model.
+#[derive(Copy, Clone, Debug, Default, Serialize, Deserialize)]
+pub struct MatrixChecks {
+    /// Require conjugate symmetry.
+    pub hermitian: bool,
+    /// Require nonnegative eigenvalues of a Hermitian matrix.
+    pub psd: bool,
+    /// Require strictly positive eigenvalues of a Hermitian matrix.
+    pub pd: bool,
+    /// Require an exact trace.
+    pub trace: Option<Complex64>,
+    /// Require the columns to form an orthonormal basis.
+    pub unitary: bool,
+}
+
+impl PartialEq for MatrixChecks {
+    fn eq(&self, other: &Self) -> bool {
+        let trace_bits = |trace: Option<Complex64>| trace.map(|z| (z.re.to_bits(), z.im.to_bits()));
+        self.hermitian == other.hermitian
+            && self.psd == other.psd
+            && self.pd == other.pd
+            && self.unitary == other.unitary
+            && trace_bits(self.trace) == trace_bits(other.trace)
+    }
+}
+
+impl Eq for MatrixChecks {}
+
+impl MatrixChecks {
+    /// Whether the specification has no requested properties.
+    pub fn is_empty(self) -> bool {
+        !(self.hermitian || self.psd || self.pd || self.trace.is_some() || self.unitary)
+    }
+}
+
 /// User-facing annotations and origin information for an expression node.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExprMetadata {
     source: ExprSourceKind,
     name: Option<Arc<str>>,
     tags: Vec<Arc<str>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    matrix_checks: Option<MatrixChecks>,
 }
 
 impl ExprMetadata {
@@ -969,6 +1006,7 @@ impl ExprMetadata {
             source,
             name: None,
             tags: Vec::new(),
+            matrix_checks: None,
         }
     }
 
@@ -985,6 +1023,11 @@ impl ExprMetadata {
     /// Returns the user-assigned tags.
     pub fn tags(&self) -> &[Arc<str>] {
         &self.tags
+    }
+
+    /// Returns the verification request attached to this matrix expression.
+    pub fn matrix_checks(&self) -> Option<MatrixChecks> {
+        self.matrix_checks
     }
 
     /// Returns whether the metadata contains `tag`.
@@ -1463,6 +1506,7 @@ impl Expr {
         // Keep a replacement tensor's annotations on any extracted entries.
         if self.node.metadata.name.is_none()
             && self.node.metadata.tags.is_empty()
+            && self.node.metadata.matrix_checks.is_none()
             && let Some(entry) = self.stored_tensor_entry(index)
         {
             return entry.clone();
@@ -1525,6 +1569,31 @@ impl Expr {
         metadata.name.clone_from(&self.node.metadata.name);
         metadata.tags.clone_from(&self.node.metadata.tags);
         result
+    }
+
+    /// Attach properties to check during bounded evaluation.
+    ///
+    /// # Errors
+    /// Returns an error for a non-square matrix or nonfinite trace target.
+    pub fn verify(&self, checks: MatrixChecks) -> Result<Self, ExprShapeError> {
+        if !matches!(self.shape()?, ExprShape::Matrix { rows, cols } if rows == cols) {
+            return Err(ExprShapeError::new(
+                "matrix verification",
+                "expected a square matrix",
+            ));
+        }
+        if checks
+            .trace
+            .is_some_and(|t| !t.re.is_finite() || !t.im.is_finite())
+        {
+            return Err(ExprShapeError::new(
+                "matrix verification",
+                "trace target must be finite",
+            ));
+        }
+        Ok(self.clone().with_metadata(|metadata| {
+            metadata.matrix_checks = (!checks.is_empty()).then_some(checks);
+        }))
     }
 
     /// Serializes the shareable expression DAG into a topologically ordered graph.
@@ -2628,7 +2697,14 @@ impl ExprGraph {
                 let metadata = if matches || retain_all {
                     old_metadata.clone()
                 } else {
-                    ExprMetadata::new(old_metadata.source)
+                    let mut metadata = ExprMetadata::new(old_metadata.source);
+                    if old_metadata.tags.is_empty() {
+                        metadata.matrix_checks = old_metadata.matrix_checks;
+                        if metadata.matrix_checks.is_some() {
+                            metadata.name.clone_from(&old_metadata.name);
+                        }
+                    }
+                    metadata
                 };
                 rebuild.emit(key, node, metadata);
                 continue;
