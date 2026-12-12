@@ -13,7 +13,11 @@ use crate::{
     vectors::{RealVec3, RealVec4},
 };
 
+mod azimuth;
 mod density;
+
+#[doc(hidden)]
+pub use azimuth::proven_azimuth;
 
 #[doc(hidden)]
 pub use density::PiecewiseDensity;
