@@ -1836,6 +1836,7 @@ dependencies = [
  "laddu-compile",
  "laddu-expr",
  "laddu-runtime",
+ "libm",
  "maryada",
  "nalgebra",
  "num",

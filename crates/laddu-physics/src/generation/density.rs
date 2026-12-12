@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use super::ProposalRng;
 use crate::{LadduPhysicsError, LadduPhysicsResult, histogram::Histogram};
+use maryada::{EnclosureOps, Interval, IntervalOps};
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct FiniteInterval {
@@ -179,11 +180,88 @@ impl PiecewiseDensity {
         if total <= 0.0 {
             return 0.0;
         }
-        self.segments(low, high)
-            .find(|(segment_low, segment_high, _)| value >= *segment_low && value <= *segment_high)
-            .map_or(0.0, |(segment_low, segment_high, weight)| {
-                weight / ((segment_high - segment_low) * total)
+        self.counts
+            .iter()
+            .enumerate()
+            .find_map(|(i, &count)| {
+                let (a, b) = self.bin_bounds(i);
+                let left = a.max(low);
+                let right = b.min(high);
+                (count > 0.0 && left < right && left <= value && value <= right).then(|| {
+                    let height = count / (b - a);
+                    if height.is_normal() {
+                        height / total
+                    } else {
+                        // An unnormalized height can overflow or underflow even
+                        // when the normalized density is representable.
+                        let overlap = right - left;
+                        (count * overlap / (b - a)) / (overlap * total)
+                    }
+                })
             })
+            .unwrap_or(0.0)
+    }
+
+    /// Unconditional range and lower bound where the inclusive density is positive.
+    pub(super) fn inclusive_density_bounds(
+        &self,
+        low: Interval,
+        high: Interval,
+        t: Interval,
+    ) -> (Interval, f64) {
+        // Each segment's rounded weight, and hence their rounded sum, is
+        // monotone under enlargement of the clipping interval.
+        // A coarse kinematic box can extend to infinity. Clip to the
+        // histogram first, since the scalar routine takes finite endpoints.
+        let first = self.bin_bounds(0).0;
+        let last = self.bin_bounds(self.counts.len() - 1).1;
+        let total_at = |lo: f64, hi: f64| self.truncated_total(lo.max(first), hi.min(last));
+        let total = Interval::new(
+            total_at(low.sup(), high.inf()),
+            total_at(low.inf(), high.sup()),
+        );
+        if total.is_empty() {
+            return (Interval::new(0.0, f64::INFINITY), 0.0);
+        }
+        if total.sup() == 0.0 {
+            return (Interval::ZERO, 0.0);
+        }
+        let mut positive = Interval::EMPTY;
+        let mut may_be_zero = t.inf() < first || t.sup() > last;
+        for (i, &count) in self.counts.iter().enumerate() {
+            let (a, b) = self.bin_bounds(i);
+            if a >= high.sup() || b <= low.inf() || a > t.sup() || b < t.inf() {
+                continue;
+            }
+            if count == 0.0 {
+                may_be_zero = true;
+                continue;
+            }
+            let height = count / (b - a);
+            let q = if height.is_normal() {
+                Interval::from(height) / total
+            } else {
+                let overlap = (high.min(b.into()) - low.max(a.into())).max(Interval::ZERO);
+                (count * overlap / (b - a)) / (overlap * total)
+            };
+            // An indeterminate arithmetic result does not prove a gap.
+            positive = positive.convex_hull(if q.is_empty() {
+                Interval::new(0.0, f64::INFINITY)
+            } else {
+                q
+            });
+        }
+        if positive.is_empty() {
+            return (Interval::ZERO, 0.0);
+        }
+        (
+            if may_be_zero {
+                positive.convex_hull(Interval::ZERO)
+            } else {
+                positive
+            },
+            positive.inf(),
+        )
     }
 
     /// Sample using one unit variate for both bin selection and bin position.
