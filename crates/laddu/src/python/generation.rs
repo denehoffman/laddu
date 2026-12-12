@@ -1,6 +1,7 @@
 use laddu_generation::{
-    ChannelGenerator, EnvelopeMode, EnvelopeOverflow, GeneratedIndex, GenerationReport,
-    ModelEvaluator, ProvenEnvelopeReport, UnweightedConfig, WeightedConfig,
+    ChannelGenerator, DEFAULT_PROOF_BOX_EVALUATIONS, EnvelopeMode, EnvelopeOverflow,
+    GeneratedIndex, GenerationReport, ModelEvaluator, ProvenEnvelopeReport, UnweightedConfig,
+    WeightedConfig,
 };
 use laddu_physics::{
     generation::{
@@ -457,6 +458,11 @@ impl PyGenerationReport {
         self.inner.proven_piecewise_regions
     }
     #[getter]
+    /// int or None: Total enclosure evaluations in this proof.
+    fn proven_box_evaluations(&self) -> Option<usize> {
+        self.inner.proven_box_evaluations
+    }
+    #[getter]
     /// int or None: Adaptive interval subdivision count.
     fn proven_subdivisions(&self) -> Option<usize> {
         self.inner.proven_subdivisions
@@ -472,7 +478,7 @@ impl PyGenerationReport {
 }
 
 #[pyclass(name = "ProvenEnvelopeReport", module = "laddu", frozen)]
-/// A maryada-backed enclosure of all unit-model phase-space proposal weights.
+/// A certified enclosure of the generator's phase-space or model weights.
 pub struct PyProvenEnvelopeReport {
     inner: ProvenEnvelopeReport,
 }
@@ -500,7 +506,12 @@ impl PyProvenEnvelopeReport {
         self.inner.piecewise_regions
     }
     #[getter]
-    /// int: Number of adaptive interval subdivisions (zero in v1).
+    /// int: Total enclosure evaluations in this proof.
+    fn box_evaluations(&self) -> usize {
+        self.inner.box_evaluations
+    }
+    #[getter]
+    /// int: Number of adaptive interval subdivisions.
     fn subdivisions(&self) -> usize {
         self.inner.subdivisions
     }
@@ -581,9 +592,10 @@ impl PyGenerator {
     }
 
     /// Prove a fixed upper envelope for unit-model phase-space generation.
-    fn phase_space_envelope(&self) -> PyResult<PyProvenEnvelopeReport> {
+    #[pyo3(signature = (*, max_box_evaluations=DEFAULT_PROOF_BOX_EVALUATIONS))]
+    fn phase_space_envelope(&self, max_box_evaluations: usize) -> PyResult<PyProvenEnvelopeReport> {
         self.inner
-            .phase_space_envelope()
+            .phase_space_envelope_with_budget(max_box_evaluations)
             .map(|inner| PyProvenEnvelopeReport { inner })
             .map_err(to_py_err)
     }
@@ -592,17 +604,21 @@ impl PyGenerator {
     ///
     /// The model parameters are fixed for the proof. The maximum is a certified
     /// upper bound. An error indicates the proposal or model could not be certified.
-    #[pyo3(signature = (model, *, parameters: "Sequence[float] | numpy.typing.NDArray[numpy.float32 | numpy.float64] | dict[str, float] | None" = None))]
+    #[pyo3(signature = (model, *, parameters: "Sequence[float] | numpy.typing.NDArray[numpy.float32 | numpy.float64] | dict[str, float] | None" = None, max_box_evaluations=DEFAULT_PROOF_BOX_EVALUATIONS))]
     fn model_envelope(
         &self,
         py: Python<'_>,
         model: &PyModel,
         parameters: Option<&Bound<'_, PyAny>>,
+        max_box_evaluations: usize,
     ) -> PyResult<PyProvenEnvelopeReport> {
         let parameters = model_values(model, parameters)?;
-        py.detach(|| self.inner.model_envelope(&model.inner, &parameters))
-            .map(|inner| PyProvenEnvelopeReport { inner })
-            .map_err(to_py_err)
+        py.detach(|| {
+            self.inner
+                .model_envelope_with_budget(&model.inner, &parameters, max_box_evaluations)
+        })
+        .map(|inner| PyProvenEnvelopeReport { inner })
+        .map_err(to_py_err)
     }
 
     #[pyo3(signature = (
@@ -712,6 +728,7 @@ impl PyGenerator {
         max_proposals=None,
         max_weight=None,
         proven_envelope=false,
+        max_box_evaluations=None,
         pilot_proposals=10_000,
         safety_factor=2.0,
         grow_envelope=false,
@@ -745,6 +762,8 @@ impl PyGenerator {
     /// proven_envelope : bool, default=False
     ///     Prove a fixed envelope with maryada. With a model, certify each
     ///     accept/reject decision against the mathematical source expression.
+    /// max_box_evaluations : int, optional
+    ///     Enclosure evaluation budget, including trial boxes. Defaults to 2049.
     /// pilot_proposals : int, default=10000
     ///     Number of proposals used for envelope estimation.
     /// safety_factor : float, default=2.0
@@ -785,6 +804,7 @@ impl PyGenerator {
         max_proposals: Option<usize>,
         max_weight: Option<f64>,
         proven_envelope: bool,
+        max_box_evaluations: Option<usize>,
         pilot_proposals: usize,
         safety_factor: f64,
         grow_envelope: bool,
@@ -799,6 +819,11 @@ impl PyGenerator {
             .unwrap_or_else(PyExecution::default_inner)?;
         if model.is_none() && parameters.is_some() {
             return Err(PyValueError::new_err("parameters require a model"));
+        }
+        if max_box_evaluations.is_some() && !proven_envelope {
+            return Err(PyValueError::new_err(
+                "max_box_evaluations requires a proven envelope",
+            ));
         }
         if proven_envelope && max_weight.is_some() {
             return Err(PyValueError::new_err(
@@ -843,6 +868,7 @@ impl PyGenerator {
         let config = UnweightedConfig {
             events,
             max_proposals,
+            max_box_evaluations,
             memory: memory
                 .map(parse_memory_budget)
                 .transpose()?

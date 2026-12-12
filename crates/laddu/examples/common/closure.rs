@@ -146,6 +146,7 @@ pub fn run_closure(
         UnweightedConfig {
             events: config.data_events,
             max_proposals: None,
+            max_box_evaluations: None,
             memory: MemoryBudget::Bytes(256 * 1024 * 1024),
             seed: config.seed,
             diagnostics: false,

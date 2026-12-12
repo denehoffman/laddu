@@ -250,6 +250,9 @@ pub struct UnweightedConfig {
     /// `None` allows generation to continue until the requested event count is
     /// reached. Pilot proposals are not included in this limit.
     pub max_proposals: Option<usize>,
+    /// Optional enclosure evaluation budget for a proven envelope.
+    #[serde(default)]
+    pub max_box_evaluations: Option<usize>,
     /// Memory available to proposal and output staging.
     pub memory: MemoryBudget,
     /// Deterministic random seed.
@@ -271,6 +274,7 @@ impl UnweightedConfig {
         Self {
             events,
             max_proposals: None,
+            max_box_evaluations: None,
             memory: MemoryBudget::Auto,
             seed: 0,
             diagnostics: false,
@@ -353,6 +357,9 @@ pub enum EnvelopeKind {
     ProvenModel,
 }
 
+/// Default budget in box evaluations for a proven rejection envelope.
+pub const DEFAULT_PROOF_BOX_EVALUATIONS: usize = 2_049;
+
 /// Diagnostics produced while proving a rejection-sampling envelope.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ProvenEnvelopeReport {
@@ -366,6 +373,8 @@ pub struct ProvenEnvelopeReport {
     pub piecewise_regions: usize,
     /// Number of branch-and-bound subdivisions used to tighten the enclosure.
     pub subdivisions: usize,
+    /// Total enclosure evaluations, including the initial domain.
+    pub box_evaluations: usize,
 }
 
 impl ProvenEnvelopeReport {
@@ -406,6 +415,9 @@ pub struct GenerationReport {
     /// Adaptive subdivision count for a proven envelope.
     #[serde(default)]
     pub proven_subdivisions: Option<usize>,
+    /// Number of enclosure evaluations used by the proof.
+    #[serde(default)]
+    pub proven_box_evaluations: Option<usize>,
     /// Maximum target weight encountered.
     pub maximum_weight: f64,
     /// Minimum target weight encountered.
@@ -1027,6 +1039,24 @@ impl ChannelGenerator {
     /// scattering vertex does not consume initial edges, or interval
     /// propagation cannot establish a finite positive upper endpoint.
     pub fn phase_space_envelope(&self) -> GenerationResult<ProvenEnvelopeReport> {
+        self.phase_space_envelope_with_budget(DEFAULT_PROOF_BOX_EVALUATIONS)
+    }
+
+    /// Enclose phase-space weights with a limit on objective evaluations,
+    /// counting both full boxes and singleton midpoint evaluations.
+    ///
+    /// # Errors
+    /// Returns an error for a zero budget or any proof failure described by
+    /// [`Self::phase_space_envelope`].
+    pub fn phase_space_envelope_with_budget(
+        &self,
+        max_box_evaluations: usize,
+    ) -> GenerationResult<ProvenEnvelopeReport> {
+        if max_box_evaluations == 0 {
+            return Err(GenerationError::InvalidConfiguration(
+                "max_box_evaluations must be positive".into(),
+            ));
+        }
         let mut initials = HashMap::new();
         let mut weight = Interval::ONE;
         let mut continuous_dimensions = 0_usize;
@@ -1252,24 +1282,32 @@ impl ChannelGenerator {
             domain_tolerance: Some(domain_tolerance),
             absolute_gap_tolerance: Some(scale * 1.0e-8),
             relative_gap_tolerance: None,
-            max_steps: Some(1_024),
+            max_steps: Some((max_box_evaluations - 1) / 2),
         };
         let mut minimizer = GlobalMinimizer::with_options(
             domain,
             move |domain: &Vec<Interval>| evaluate(domain).map(|value| -value),
             options,
         );
-        let result = minimizer.solve().map_err(|error| {
-            GenerationError::InvalidConfiguration(format!(
-                "branch-and-bound phase-space envelope failed: {error}"
-            ))
-        })?;
-        let upper = -result.minimum.inf();
-        debug_assert!(upper <= coarse_weight.sup() * (1.0 + 1.0e-12));
-        if result.minimum.is_empty() || !upper.is_finite() || upper <= 0.0 {
+        // maryada checks a box and at most one midpoint per step. A
+        // one- or two-evaluation budget can already return the coarse proof.
+        let (upper, subdivisions, box_evaluations) = if max_box_evaluations < 3 {
+            (coarse_weight.sup(), 0, 1)
+        } else {
+            let result = minimizer.solve().map_err(|error| {
+                GenerationError::InvalidConfiguration(format!(
+                    "branch-and-bound phase-space envelope failed: {error}"
+                ))
+            })?;
+            (
+                (-result.minimum.inf()).min(coarse_weight.sup()),
+                result.branched,
+                1 + result.evaluations,
+            )
+        };
+        if !upper.is_finite() || upper <= 0.0 {
             return Err(GenerationError::InvalidConfiguration(format!(
-                "phase-space proposal-weight enclosure has no finite positive upper endpoint: {}",
-                result.minimum
+                "phase-space proposal-weight enclosure has no finite positive upper endpoint: {upper}"
             )));
         }
         let weight_interval = Interval::new(0.0, upper);
@@ -1278,7 +1316,8 @@ impl ChannelGenerator {
             maximum_weight: upper,
             continuous_dimensions,
             piecewise_regions,
-            subdivisions: result.branched,
+            subdivisions,
+            box_evaluations,
         })
     }
 
@@ -1296,7 +1335,23 @@ impl ChannelGenerator {
         model: &CompiledModel,
         params: &ParamValues,
     ) -> GenerationResult<ProvenEnvelopeReport> {
-        CertifiedModel::new(self, model, params)?.envelope(self)
+        self.model_envelope_with_budget(model, params, DEFAULT_PROOF_BOX_EVALUATIONS)
+    }
+
+    /// Prove the model envelope using at most `max_box_evaluations` boxes.
+    /// The root costs one evaluation. Each trial split costs two, including trials
+    /// on coordinates the search does not retain.
+    ///
+    /// # Errors
+    /// Returns an error for a zero budget or when the available evaluations
+    /// cannot certify a finite positive ceiling and nonnegative intensity.
+    pub fn model_envelope_with_budget(
+        &self,
+        model: &CompiledModel,
+        params: &ParamValues,
+        max_box_evaluations: usize,
+    ) -> GenerationResult<ProvenEnvelopeReport> {
+        CertifiedModel::new(self, model, params)?.envelope(self, max_box_evaluations)
     }
 
     /// Generates weighted events and writes them to `sink`.
@@ -1390,6 +1445,19 @@ impl ChannelGenerator {
         if let Some(index) = &config.index {
             index.validate(config.events)?;
         }
+        if config.max_box_evaluations.is_some()
+            && !matches!(
+                config.envelope,
+                EnvelopeMode::ProvenPhaseSpace | EnvelopeMode::ProvenModel
+            )
+        {
+            return Err(GenerationError::InvalidConfiguration(
+                "max_box_evaluations requires a proven envelope".into(),
+            ));
+        }
+        let budget = config
+            .max_box_evaluations
+            .unwrap_or(DEFAULT_PROOF_BOX_EVALUATIONS);
         if matches!(config.envelope, EnvelopeMode::ProvenPhaseSpace) && model.is_some() {
             return Err(GenerationError::InvalidConfiguration(
                 "the proven phase-space envelope is valid only when no model is supplied".into(),
@@ -1497,7 +1565,7 @@ impl ChannelGenerator {
                 )
             }
             EnvelopeMode::ProvenPhaseSpace => {
-                let report = self.phase_space_envelope()?;
+                let report = self.phase_space_envelope_with_budget(budget)?;
                 let maximum = report.maximum_weight;
                 proven_report = Some(report);
                 (maximum, EnvelopeKind::ProvenPhaseSpace, 0)
@@ -1509,7 +1577,7 @@ impl ChannelGenerator {
                     )
                 })?;
                 let certified = CertifiedModel::new(self, &model.model, &model.params)?;
-                let report = certified.envelope(self)?;
+                let report = certified.envelope(self, budget)?;
                 let maximum = report.maximum_weight;
                 certified_model = Some((certified, report.weight_interval));
                 proven_report = Some(report);
@@ -1535,6 +1603,7 @@ impl ChannelGenerator {
                 report.proven_continuous_dimensions = Some(proven.continuous_dimensions);
                 report.proven_piecewise_regions = Some(proven.piecewise_regions);
                 report.proven_subdivisions = Some(proven.subdivisions);
+                report.proven_box_evaluations = Some(proven.box_evaluations);
             }
             let mut proposal_index = 0_usize;
             let mut buffered = Vec::new();
@@ -2827,16 +2896,35 @@ mod tests {
     }
 
     #[test]
-    fn modeled_scattering_proof_requires_a_verified_density_floor() {
+    fn modeled_scattering_proof_covers_nonuniform_transfer_proposals() {
         let mut generator = closure_generator();
-        generator.vertices[0].proposal =
-            VertexProposal::t_exchange(("gamma", "x"), TDistribution::exponential(4.0));
         let model = CompiledModel::from_expr(&laddu_expr::Expr::from(1.0)).unwrap();
         let params = model.params().default_values();
+        let histogram = Histogram::new(vec![1., 0., 3.], vec![-100., -10., -5., 50.]).unwrap();
+        // With both beam energy and mass varying, the root box for the
+        // unconstrained transfer overlaps the pole. It must stay unresolved.
+        let pole = TDistribution::pole(2.0, 2.0);
+        generator.vertices[0].proposal = VertexProposal::t_exchange(("gamma", "x"), pole.clone());
         assert!(
-            matches!(generator.model_envelope(&model, &params), Err(GenerationError::InvalidConfiguration(message)) if message.contains("uniform transfer component"))
+            generator
+                .model_envelope_with_budget(&model, &params, 1)
+                .is_err()
         );
-        assert!(generator.phase_space_envelope().is_ok());
+        for distribution in [
+            TDistribution::exponential(4.),
+            pole.with_limits(None, Some(0.0)).unwrap(),
+            TDistribution::histogram(histogram),
+        ] {
+            generator.vertices[0].proposal =
+                VertexProposal::t_exchange(("gamma", "x"), distribution);
+            let bound = generator
+                .model_envelope(&model, &params)
+                .unwrap_or_else(|err| panic!("{:?}: {err}", generator.vertices[0].proposal))
+                .weight_interval;
+            for event in generator.propose_range(0, 256, 41, 0).unwrap() {
+                assert!(bound.contains(event.proposal_weight));
+            }
+        }
     }
 
     #[test]
