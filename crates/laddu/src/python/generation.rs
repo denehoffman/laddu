@@ -1,7 +1,7 @@
 use laddu_generation::{
     ChannelGenerator, DEFAULT_PROOF_BOX_EVALUATIONS, EnvelopeMode, EnvelopeOverflow,
-    GeneratedIndex, GenerationReport, ModelEvaluator, ProvenEnvelopeReport, UnweightedConfig,
-    WeightedConfig,
+    GeneratedIndex, GenerationError, GenerationReport, ModelEvaluator, ProvenEnvelopeReport,
+    UnweightedConfig, WeightedConfig,
 };
 use laddu_physics::{
     generation::{
@@ -23,6 +23,15 @@ use super::{
     runtime::{PyExecution, parse_memory_budget},
     topology::PyChannel,
 };
+
+fn generation_error(error: GenerationError) -> PyErr {
+    match error {
+        GenerationError::MatrixVerification(error) => {
+            super::interval::matrix_verification_error(error)
+        }
+        _ => to_py_err(error),
+    }
+}
 
 #[pyclass(name = "MassProposal", module = "laddu", frozen)]
 #[derive(Clone)]
@@ -618,7 +627,7 @@ impl PyGenerator {
                 .model_envelope_with_budget(&model.inner, &parameters, max_box_evaluations)
         })
         .map(|inner| PyProvenEnvelopeReport { inner })
-        .map_err(to_py_err)
+        .map_err(generation_error)
     }
 
     #[pyo3(signature = (
@@ -884,7 +893,7 @@ impl PyGenerator {
                 self.inner
                     .generate_unweighted_dataset(config, evaluator.as_ref())
             })
-            .map_err(to_py_err)?;
+            .map_err(generation_error)?;
         Ok((
             PyDataset { inner: dataset },
             PyGenerationReport { inner: report },

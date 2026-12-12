@@ -11,11 +11,12 @@ use pyo3::{
 
 use laddu_expr::parameters::Parameter;
 use laddu_expr::{
-    Expr, ExprIndex, ExprShape, acos as expr_acos, atan2 as expr_atan2, block as expr_block,
-    cis as expr_cis, complex as expr_complex, concatenate as expr_concatenate, diag as expr_diag,
-    dot as expr_dot, event_scalar, eye as expr_eye, matmul as expr_matmul, matrix_from_flat,
-    matvec as expr_matvec, ones as expr_ones, polar_complex as expr_polar_complex,
-    solve as expr_solve, stack as expr_stack, vector as expr_vector, zeros as expr_zeros,
+    Expr, ExprIndex, ExprShape, MatrixChecks, acos as expr_acos, atan2 as expr_atan2,
+    block as expr_block, cis as expr_cis, complex as expr_complex, concatenate as expr_concatenate,
+    diag as expr_diag, dot as expr_dot, event_scalar, eye as expr_eye, matmul as expr_matmul,
+    matrix_from_flat, matvec as expr_matvec, ones as expr_ones,
+    polar_complex as expr_polar_complex, solve as expr_solve, stack as expr_stack,
+    vector as expr_vector, zeros as expr_zeros,
 };
 
 use super::query::PyPredicate;
@@ -26,6 +27,38 @@ use super::{
         expression_tree,
     },
 };
+
+#[pyclass(name = "MatrixChecks", module = "laddu", frozen)]
+/// Exact properties to verify over every matrix input box.
+pub struct PyMatrixChecks {
+    inner: MatrixChecks,
+}
+
+#[pymethods]
+impl PyMatrixChecks {
+    #[new]
+    #[pyo3(signature = (*, hermitian=false, psd=false, pd=false, trace=None, unitary=false))]
+    fn new(
+        hermitian: bool,
+        psd: bool,
+        pd: bool,
+        trace: Option<Complex64>,
+        unitary: bool,
+    ) -> PyResult<Self> {
+        if trace.is_some_and(|value| !value.re.is_finite() || !value.im.is_finite()) {
+            return Err(PyValueError::new_err("trace target must be finite"));
+        }
+        Ok(Self {
+            inner: MatrixChecks {
+                hermitian,
+                psd,
+                pd,
+                trace,
+                unitary,
+            },
+        })
+    }
+}
 
 #[pyclass(name = "Expr", module = "laddu", frozen)]
 #[derive(Clone)]
@@ -647,6 +680,14 @@ impl PyExpr {
     fn hermitian_part(&self) -> PyResult<Self> {
         self.inner
             .hermitian_part()
+            .map(Self::from)
+            .map_err(to_py_err)
+    }
+
+    /// Return a square matrix with the requested bounded-evaluation checks.
+    fn verify(&self, checks: &PyMatrixChecks) -> PyResult<Self> {
+        self.inner
+            .verify(checks.inner)
             .map(Self::from)
             .map_err(to_py_err)
     }
@@ -1387,15 +1428,15 @@ pub fn vector(elements: Vec<Bound<'_, PyAny>>) -> PyResult<PyExpr> {
 }
 
 #[pyfunction]
-#[pyo3(signature = (
-    elements: "Sequence[Sequence[Expr | complex]]"
-))]
+#[pyo3(signature = (elements: "Sequence[Sequence[Expr | complex]]", *, verify=None))]
 /// Construct a matrix-valued expression from rows.
 ///
 /// Parameters
 /// ----------
 /// elements : sequence of sequence of Expr or complex
 ///     Rectangular matrix in row-major order.
+/// verify : MatrixChecks, optional
+///     Properties to prove when evaluating a bounded model.
 ///
 /// Returns
 /// -------
@@ -1406,8 +1447,18 @@ pub fn vector(elements: Vec<Bound<'_, PyAny>>) -> PyResult<PyExpr> {
 /// ------
 /// TypeError
 ///     If rows have unequal lengths or an element cannot be converted.
-pub fn matrix(elements: Vec<Vec<Bound<'_, PyAny>>>) -> PyResult<PyExpr> {
-    extract_matrix_rows(&elements, 0).map(PyExpr::from)
+pub fn matrix(
+    elements: Vec<Vec<Bound<'_, PyAny>>>,
+    verify: Option<&PyMatrixChecks>,
+) -> PyResult<PyExpr> {
+    let matrix = extract_matrix_rows(&elements, 0)?;
+    match verify {
+        Some(checks) => matrix
+            .verify(checks.inner)
+            .map(PyExpr::from)
+            .map_err(to_py_err),
+        None => Ok(matrix.into()),
+    }
 }
 
 fn extract_matrix_rows(elements: &[Vec<Bound<'_, PyAny>>], empty_cols: usize) -> PyResult<Expr> {

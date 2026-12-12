@@ -528,3 +528,40 @@ fn bounded_cas_tightens_total_expressions_and_keeps_partial_operations() {
         (0.0, 0.0)
     );
 }
+
+#[test]
+fn matrix_checks_preserve_prepared_derivatives_and_raw_compilation() {
+    use laddu_expr::MatrixChecks;
+
+    let x = Expr::from(parameter!("x"));
+    let y = event_scalar("y");
+    let rho = matrix([[1.0, 0.0], [0.0, 0.0]])
+        .verify(MatrixChecks {
+            psd: true,
+            trace: Some(Complex64::ONE),
+            ..Default::default()
+        })
+        .unwrap();
+    let expr = 2.0 * rho.quadratic_form(&vector([&x + &y, x.clone()])).unwrap();
+    let domain = [Interval::new(-2.0, 2.0)];
+    let schema = Arc::new(Schema::new(std::iter::empty::<&str>(), ["y"], false).unwrap());
+    let batch =
+        EventBatch::from_events(schema, [0.0, 1.0].map(|y| OwnedEvent::new(vec![], vec![y])))
+            .unwrap();
+    for options in [
+        CompileOptions::default(),
+        CompileOptions::without_optimizations(),
+    ] {
+        let model = CompiledModel::from_expr_with_options(&expr, &options).unwrap();
+        let prepared = PreparedIntervalDataset::prepare(
+            Arc::new(IntervalModel::prepare(&model).unwrap()),
+            &Dataset::from_batch(batch.clone()),
+        )
+        .unwrap();
+        let rows = prepared.bounds_with_hessian(&domain).unwrap();
+        for (row, upper) in rows.into_iter().zip([8.0, 18.0]) {
+            assert_eq!(row.value.re.bounds(), (0.0, upper));
+            assert_eq!(row.real_hessian.unwrap()[0].bounds(), (4.0, 4.0));
+        }
+    }
+}

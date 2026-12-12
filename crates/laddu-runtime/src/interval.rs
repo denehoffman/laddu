@@ -1,4 +1,4 @@
-use laddu_compile::{CompiledModel, ExecutablePlan};
+use laddu_compile::{BoundedKernel, CompiledModel, ExecutablePlan};
 use laddu_data::{
     LadduDataError, RealVec4,
     data::{Dataset, EventBatch},
@@ -12,7 +12,10 @@ use maryada::{DComplexIntervalMatrix, DComplexIntervalVector};
 use thiserror::Error;
 
 mod common_factors;
+mod matrix_checks;
 mod prepared;
+use matrix_checks::MatrixVerification;
+pub use matrix_checks::{MatrixVerificationError, MatrixVerificationOutcome};
 mod solve_rows;
 mod trig_bounds;
 use common_factors::CommonFactors;
@@ -38,6 +41,9 @@ pub enum IntervalError {
     /// The dataset could not be read.
     #[error(transparent)]
     Data(#[from] LadduDataError),
+    /// Verification of a requested matrix property failed.
+    #[error(transparent)]
+    MatrixVerification(#[from] MatrixVerificationError),
     /// The requested enclosure could not be verified on the supplied box.
     #[error("could not enclose {operation} at instruction {instruction}{}: {reason}",
         row.map(|row| format!(" (row {row})")).unwrap_or_default())]
@@ -66,6 +72,7 @@ pub struct IntervalModel {
     solve_rows: SolveRows,
     trig_bounds: Option<TrigBounds>,
     common_factors: Option<CommonFactors>,
+    matrix_checks: Option<MatrixVerification>,
 }
 
 impl IntervalModel {
@@ -107,8 +114,13 @@ impl IntervalModel {
                 )));
             }
         }
-        let (kernel, event_inputs) =
-            ExecutablePlan::bounded_scalar_kernel_for_source(model, source)?;
+        let BoundedKernel {
+            kernel,
+            inputs: event_inputs,
+            matrices,
+            contractions,
+        } = ExecutablePlan::bounded_kernel_with_checks(model, source)?;
+        let matrix_checks = MatrixVerification::new(matrices, contractions, kernel.values().len());
         let solve_rows = SolveRows::new(&kernel, model.params());
         let trig_bounds = model
             .optimization_diagnostics()
@@ -117,6 +129,7 @@ impl IntervalModel {
         let common_factors = trig_bounds.as_ref().map(|_| CommonFactors::new(&kernel));
         Ok(Self {
             common_factors,
+            matrix_checks,
             kernel,
             params: model.params().clone(),
             event_inputs,
@@ -184,7 +197,13 @@ impl IntervalModel {
                 )));
             }
         }
-        self.evaluate(&parameters, event_box, &mut self.workspace(), None)
+        self.evaluate(
+            &parameters,
+            event_box,
+            &mut self.workspace(),
+            None,
+            Some(&self.solve_rows),
+        )
     }
 
     /// Encloses the model for each row of a fixed event batch, in row order.
@@ -278,6 +297,10 @@ impl IntervalModel {
     fn workspace(&self) -> Workspace {
         Workspace {
             values: vec![None; self.kernel.values().len()],
+            spectra: self
+                .matrix_checks
+                .as_ref()
+                .map_or_else(Vec::new, MatrixVerification::workspace),
             phases: self
                 .trig_bounds
                 .as_ref()
@@ -297,7 +320,13 @@ impl IntervalModel {
         let offset = output.len();
         for row in 0..batch.len() {
             self.read_event(&columns, row, offset + row, &mut events)?;
-            output.push(self.evaluate(parameters, &events, &mut workspace, Some(offset + row))?);
+            output.push(self.evaluate(
+                parameters,
+                &events,
+                &mut workspace,
+                Some(offset + row),
+                Some(&self.solve_rows),
+            )?);
         }
         Ok(())
     }
@@ -354,10 +383,15 @@ impl IntervalModel {
         events: &[Interval],
         workspace: &mut Workspace,
         row: Option<usize>,
+        solve_rows: Option<&SolveRows>,
     ) -> Result<ComplexBounds, IntervalError> {
+        workspace.spectra.fill(None);
         let values = &mut workspace.values;
         for (index, node) in self.kernel.values().iter().enumerate() {
             if node.class == KernelValueClass::Invariant && values[index].is_some() {
+                if let Some(checks) = &self.matrix_checks {
+                    checks.advance(index, values, &mut workspace.spectra, row)?;
+                }
                 continue;
             }
             let value = Value::evaluate(
@@ -365,7 +399,7 @@ impl IntervalModel {
                 parameters,
                 events,
                 values,
-                Some(&self.solve_rows),
+                solve_rows,
                 index,
             )
             .map_err(|(operation, reason)| IntervalError::Unresolved {
@@ -385,6 +419,9 @@ impl IntervalModel {
                 None => value,
             };
             values[index] = Some(self.refine_factors(index, value, values));
+            if let Some(checks) = &self.matrix_checks {
+                checks.advance(index, values, &mut workspace.spectra, row)?;
+            }
         }
         Ok(Value::at(values, self.kernel.root()).scalar())
     }
@@ -393,6 +430,7 @@ impl IntervalModel {
 struct Workspace {
     values: Vec<Option<Value>>,
     phases: Vec<PhaseCells>,
+    spectra: Vec<Option<Interval>>,
 }
 
 fn missing_input(input: &EventInput) -> IntervalError {

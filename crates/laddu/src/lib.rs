@@ -42,6 +42,7 @@ pub use laddu_kernel as kernel;
 pub use laddu_physics as physics;
 pub use laddu_runtime as runtime;
 pub use laddu_runtime::interval;
+pub use laddu_runtime::interval::{MatrixVerificationError, MatrixVerificationOutcome};
 
 #[cfg(feature = "generation")]
 pub use laddu_generation as generation;
@@ -51,10 +52,10 @@ pub use laddu_expr::parameters::{Parameter, ParameterUpdate};
 pub use laddu_expr::{
     BinaryOp, ColorPreset, ComponentIndex, DisplayColor, Expr, ExprGraph, ExprGraphDotDisplay,
     ExprGraphTreeDisplay, ExprId, ExprIndex, ExprMetadata, ExprNode, ExprNodeKind, ExprShape,
-    ExprShapeError, ExprSourceKind, NodeSelector, NodeStyle, NodeStyleRule, P4Component, UnaryOp,
-    acos, atan2, block, cis, complex, concatenate, diag, dot, event_p4_component, event_scalar,
-    eye, matmul, matrix, matrix_from_flat, matvec, ones, polar_complex, solve, stack, vector,
-    zeros,
+    ExprShapeError, ExprSourceKind, MatrixChecks, NodeSelector, NodeStyle, NodeStyleRule,
+    P4Component, UnaryOp, acos, atan2, block, cis, complex, concatenate, diag, dot,
+    event_p4_component, event_scalar, eye, matmul, matrix, matrix_from_flat, matvec, ones,
+    polar_complex, solve, stack, vector, zeros,
 };
 pub use laddu_runtime::{
     BinSpec, Comparison, DatasetBin, DatasetExprExt, DeviceIdentity, IntervalClosure, MemoryBudget,
@@ -117,10 +118,10 @@ pub mod prelude {
     pub use laddu_expr::{
         BinaryOp, ColorPreset, ComponentIndex, DisplayColor, Expr, ExprGraph, ExprGraphDotDisplay,
         ExprGraphTreeDisplay, ExprId, ExprIndex, ExprMetadata, ExprNode, ExprNodeKind, ExprShape,
-        ExprShapeError, ExprSourceKind, NodeSelector, NodeStyle, NodeStyleRule, P4Component,
-        UnaryOp, acos, atan2, block, cis, complex, concatenate, diag, dot, event_p4_component,
-        event_scalar, eye, matmul, matrix, matrix_from_flat, matvec, ones, polar_complex, solve,
-        stack, vector, zeros,
+        ExprShapeError, ExprSourceKind, MatrixChecks, NodeSelector, NodeStyle, NodeStyleRule,
+        P4Component, UnaryOp, acos, atan2, block, cis, complex, concatenate, diag, dot,
+        event_p4_component, event_scalar, eye, matmul, matrix, matrix_from_flat, matvec, ones,
+        polar_complex, solve, stack, vector, zeros,
     };
     #[cfg(feature = "fit")]
     pub use laddu_fit::{

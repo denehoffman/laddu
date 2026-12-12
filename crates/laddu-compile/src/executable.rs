@@ -124,6 +124,16 @@ pub struct ExecutablePlan {
     factorization: FactorizationPlan,
 }
 
+/// Lowered scalar model with any interval matrix proof obligations.
+#[doc(hidden)]
+#[allow(missing_docs)]
+pub struct BoundedKernel {
+    pub kernel: ScalarKernelIr,
+    pub inputs: Vec<CacheInput>,
+    pub matrices: Vec<crate::MatrixProof>,
+    pub contractions: Vec<crate::CheckedQuadratic>,
+}
+
 impl ExecutablePlan {
     /// Lowers the source expression using the domain-preserving CAS theory and
     /// direct event input slots. Optimization-disabled models use the source graph.
@@ -145,10 +155,25 @@ impl ExecutablePlan {
         model: &CompiledModel,
         source: &ExprGraph,
     ) -> CompileResult<(ScalarKernelIr, Vec<CacheInput>)> {
-        let graph = model.bounded_graph(source)?;
-        let mut reachable = vec![false; graph.nodes().len()];
-        mark_reachable(&graph, [graph.root()], &mut reachable);
-        let nodes = Self::ids_from_flags(reachable)?;
+        let prepared = Self::bounded_kernel_with_checks(model, source)?;
+        Ok((prepared.kernel, prepared.inputs))
+    }
+
+    /// Lower the interval root together with verification operands.
+    #[doc(hidden)]
+    pub fn bounded_kernel_with_checks(
+        model: &CompiledModel,
+        source: &ExprGraph,
+    ) -> CompileResult<BoundedKernel> {
+        let checked = crate::matrix_checks::prepare(source)?;
+        let graph = model.bounded_graph(checked.as_ref().map_or(source, |(graph, _)| graph))?;
+        let nodes = if checked.is_some() {
+            graph.reachable_post_order([graph.root()])
+        } else {
+            let mut reachable = vec![false; graph.nodes().len()];
+            mark_reachable(&graph, [graph.root()], &mut reachable);
+            Self::ids_from_flags(reachable)?
+        };
         let facts = GraphFacts::analyze(&graph);
         let mut boundary = SourceBoundary {
             graph: &graph,
@@ -174,10 +199,38 @@ impl ExecutablePlan {
                 "source kernel has an unsupported input".into(),
             ));
         };
-        let root = lowered.value_ids[graph.root().index()].ok_or_else(|| {
-            crate::CompileError::InvalidExecutablePlan("source graph root is not scheduled".into())
-        })?;
-        Ok((ScalarKernelIr::new(lowered.values, root)?, boundary.inputs))
+        let slot = |id: ExprId| {
+            lowered.value_ids[id.index()].expect("reachable bounded output is scheduled")
+        };
+        let (root, matrices, contractions) = if let Some((_, checks)) = &checked {
+            let Some(ExprNode::Vector { elements }) = graph.node(graph.root()) else {
+                return Err(crate::CompileError::InvalidExecutablePlan(
+                    "matrix verification outputs must be a vector".into(),
+                ));
+            };
+            let mut outputs = elements.iter().copied().map(slot);
+            let (matrices, contractions) =
+                checks.bind(|| outputs.next().expect("verification output"));
+            let root = outputs.next().expect("scalar model output");
+            (root, matrices, contractions)
+        } else {
+            (slot(graph.root()), Vec::new(), Vec::new())
+        };
+        // The vector only carries output identities through CAS extraction.
+        // Its scalar operands are the values used by the verifier.
+        let count = if checked.is_some() {
+            slot(graph.root()).index()
+        } else {
+            lowered.values.len()
+        };
+        let mut values = lowered.values;
+        values.truncate(count);
+        Ok(BoundedKernel {
+            kernel: ScalarKernelIr::new(values, root)?,
+            inputs: boundary.inputs,
+            matrices,
+            contractions,
+        })
     }
 
     /// Lowers a compiled model into an executable plan.

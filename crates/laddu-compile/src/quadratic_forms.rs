@@ -11,7 +11,7 @@ use laddu_expr::{
 use crate::{CompileResult, GraphFacts, graph_utils::compact_to_root};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Form {
+pub(super) enum Form {
     // Store the conjugated column so the overlap is a plain dot product.
     Projector { bra: ExprId, weight: Option<ExprId> },
     // M = R† R, so a† M a = ||R a||².
@@ -20,12 +20,12 @@ enum Form {
     Sum(ExprId, ExprId),
 }
 
-struct Factors<'a> {
+pub(super) struct Factors<'a> {
     nodes: &'a [ExprNode],
     facts: GraphFacts,
-    conjugates: HashMap<ExprId, ExprId>,
+    pub(super) conjugates: HashMap<ExprId, ExprId>,
     adjoints: HashMap<ExprId, ExprId>,
-    forms: HashMap<ExprId, Form>,
+    pub(super) forms: HashMap<ExprId, Form>,
 }
 
 // A constructor is recognized only when every entry identifies the same operands.
@@ -42,7 +42,7 @@ fn common<T: Copy + Eq>(
 }
 
 impl<'a> Factors<'a> {
-    fn analyze(graph: &'a ExprGraph) -> Self {
+    pub(super) fn analyze(graph: &'a ExprGraph) -> Self {
         let mut result = Self {
             nodes: graph.nodes(),
             facts: GraphFacts::analyze(graph),

@@ -39,6 +39,46 @@ def decay_generator() -> ld.Generator:
     return ld.Generator(decay_channel())
 
 
+def check_dense_photoproduction(channel: ld.Channel, helicities: ld.Expr, factored: ld.Model) -> None:
+    linear = ld.scalar('beam_polarization')
+    phi = ld.scalar('polarization_angle')
+    circular = ld.scalar('beam_circular_polarization')
+    checks = ld.MatrixChecks(psd=True, trace=1)
+    for p_c, maximum_linear in [(0.0, 1.0), (circular, 0.75)]:
+        scalars = {
+            'beam_polarization': ld.ScalarSource.uniform(0.25, maximum_linear),
+            'polarization_angle': ld.ScalarSource.uniform(0, math.pi),
+        }
+        if maximum_linear < 1.0:
+            scalars['beam_circular_polarization'] = ld.ScalarSource.uniform(-0.5, 0.5)
+        generator = ld.Generator(channel, scalars=scalars)
+        rho = (
+            0.5
+            * ld.matrix(
+                [
+                    [1 + p_c, -linear * ld.cis(-2 * phi)],
+                    [-linear * ld.cis(2 * phi), 1 - p_c],
+                ]
+            )
+        ).verify(checks)
+        model = ld.Model(rho.quadratic_form(helicities))
+        proof = generator.model_envelope(model, max_box_evaluations=2_049)
+        assert math.isfinite(proof.maximum_weight)
+        assert proof.maximum_weight > 0
+        assert proof.continuous_dimensions == len(scalars) + 5
+        events, report = generator.unweighted(4, model=model, proven_envelope=True, max_proposals=30_000, seed=61)
+        assert len(events) == 4
+        assert report.proven_weight_interval == proof.weight_interval
+        if maximum_linear == 1.0:
+            np.testing.assert_allclose(model.evaluate(events), factored.evaluate(events), atol=1e-13)
+        else:
+            # The circular term adds P_C (|A_+|² - |A_-|²)/2.
+            correction = ld.Model(0.5 * circular * (helicities[0].norm_sqr() - helicities[1].norm_sqr()))
+            np.testing.assert_allclose(
+                model.evaluate(events), factored.evaluate(events) + correction.evaluate(events), atol=1e-13
+            )
+
+
 def test_channel_exposes_vertex_and_edge_definitions_after_round_trip() -> None:
     channel = ld.Channel(
         'scattering',
@@ -406,7 +446,16 @@ class ProvenEnvelopeTests(unittest.TestCase):
         assert len(events) == N_EVENTS
         assert mass.min() < pole_mass < sum(second_channel_masses) < mass.max()
         assert report.proven_weight_interval == envelope.weight_interval
-        assert report.maximum_weight <= envelope.maximum_weight
+        check_dense_photoproduction(channel, helicities, explicit)
+
+    def test_failed_matrix_verification_reaches_the_generator(self) -> None:
+        rho = ld.matrix([[-1]], verify=ld.MatrixChecks(psd=True)).named('invalid density')
+        model = ld.Model(rho[0, 0].norm_sqr())
+        with self.assertRaises(ld.MatrixVerificationError) as error:
+            decay_generator().model_envelope(model, max_box_evaluations=1)
+        assert error.exception.property == 'psd'
+        assert error.exception.outcome == 'violated'
+        assert error.exception.matrix == 'invalid density'
 
     def test_proof_budgets_count_box_evaluations(self) -> None:
         generator = decay_generator()

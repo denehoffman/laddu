@@ -118,6 +118,9 @@ pub enum GenerationError {
     /// Target-model evaluation failed.
     #[error("model evaluation failed: {0}")]
     Model(String),
+    /// A required model matrix property failed verification.
+    #[error(transparent)]
+    MatrixVerification(#[from] laddu_runtime::interval::MatrixVerificationError),
     /// A proposal exceeded the strict rejection-sampling envelope.
     #[error("target weight {weight} exceeds envelope {envelope} at proposal {index}")]
     EnvelopeOverflow {
