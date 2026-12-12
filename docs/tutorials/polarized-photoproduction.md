@@ -83,14 +83,53 @@ rho_gamma = 0.5 * ld.matrix(
     ]
 )
 helicity_amplitudes = ld.vector([amplitude_plus, amplitude_minus])
-intensity = helicity_amplitudes.conj() @ (
-    rho_gamma @ helicity_amplitudes
-)
+intensity = rho_gamma.quadratic_form(helicity_amplitudes)
 model = ld.Model(intensity)
 ```
 
 This contraction preserves interference between photon helicities. Adding
 their intensities would discard the off-diagonal polarization information.
+
+## Expose the same intensity as a sum of squares
+
+For point evaluation the dense matrix above is convenient. For an interval
+enclosure, expanding its interference term can give a negative lower endpoint
+because the same amplitude occurs in several entries of the contraction.
+Write the two polarization modes as columns $u_i$ with weights $w_i$. Then
+
+$$
+\rho^\gamma=\sum_i w_i u_i u_i^\dagger,\qquad
+\mathcal A^\dagger\rho^\gamma\mathcal A
+=\sum_i w_i\,|u_i^\dagger\mathcal A|^2.
+$$
+
+For the helicity order $(+,-)$ and the off-diagonal sign above, the minus
+combination has weight $(1+P_\gamma)/2$. The plus combination has weight
+$(1-P_\gamma)/2$.
+
+```python
+import math
+
+phase = ld.cis(polarization_angle)
+u1 = ld.vector([phase.conj(), -phase]) / math.sqrt(2.0)
+u2 = ld.vector([phase.conj(), phase]) / math.sqrt(2.0)
+w1 = (1.0 + polarization) / 2.0
+w2 = (1.0 - polarization) / 2.0
+rho_gamma = w1 * u1.projector() + w2 * u2.projector()
+model = ld.Model(rho_gamma.quadratic_form(helicity_amplitudes))
+```
+
+During bounded evaluation laddu recognizes the projectors and encloses
+`w1 * u1.vdot(helicity_amplitudes).norm_sqr() + w2 * u2.vdot(helicity_amplitudes).norm_sqr()`.
+The same rule applies to complex mode vectors in any basis or dimension.
+
+The scalar source for `beam_polarization` must supply the physical range
+$0\le P_\gamma\le1$. Both weight intervals then have nonnegative lower
+endpoints. At full polarization $w_2=0$ and a helicity combination can have
+exactly zero intensity. Each `norm_sqr()` preserves this lower bound even on
+a wide angular box. Certification of the full event weight also needs finite
+bounds on the amplitudes and the proposal correction. If both helicities
+share a line shape $R$, its contribution factors out as `R.norm_sqr()`.
 
 Validate parity relations, rotations of the polarization plane, the
 $P_\gamma\to0$ limit, positivity over generated MC, and recovery of injected

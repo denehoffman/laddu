@@ -37,7 +37,7 @@ generation_channel = ld.Channel(
             output=True,
             initial_momentum=ld.InitialMomentum.momentum([0.0, 0.0, 0.0]),
         ),
-        ld.Edge("X", mass_proposal=ld.MassProposal(1.0, high=2.0)),
+        ld.Edge("X", p4="X", output=True, mass_proposal=ld.MassProposal(1.0, high=2.0)),
         ld.Edge(
             "recoil", p4="recoil", particle=ld.particles.PROTON, output=True
         ),
@@ -68,6 +68,10 @@ generation_channel = ld.Channel(
 generation_channel.validate_generation()
 generator = ld.Generator(generation_channel)
 ```
+
+The generated `X` four-momentum is also an output column. This lets a model
+that reads `generation_channel.s("X")` use the sampled mass range directly
+during envelope certification.
 
 The proposal density $q(\Omega)$ must cover every region where a later model
 can be nonzero. It need not resemble the physical distribution. A uniform
@@ -103,49 +107,8 @@ the generation report records the same bound and the largest weight actually
 seen. If `laddu` cannot establish a finite bound for the configured proposal,
 the call fails instead of using a guessed maximum.
 
-## Unweighted generation with a certified model envelope
-
-For a model with fixed parameter values, `model_envelope` encloses the product
-of the generated proposal correction and the model's real intensity. You can
-inspect the certificate and then ask the generator to prove and use the same
-envelope for unweighting.
-
-```python
-parameters = {"mass": 1.25}
-certificate = generator.model_envelope(model, parameters=parameters)
-events, report = generator.unweighted(
-    1_000,
-    model=model,
-    parameters=parameters,
-    proven_envelope=True,
-    max_proposals=100_000,
-    seed=18,
-)
-assert report.envelope == certificate.maximum_weight
-```
-
-`maximum_weight` is a certified ceiling. It can exceed the true maximum,
-especially when the model couples several event coordinates. The proof uses
-the model's source expression at the generated binary64 inputs. It covers
-two-body decays, scalar and mass sources, and two-body scattering with a
-uniform component in the transfer mixture. The uniform component supplies a
-density floor even when the other components are sharply peaked.
-When the model reads a single generated edge with `Vec4.event(name).m2()`,
-the proof carries through that edge's generated mass bounds, including the
-on-shell validation tolerance and floating-point rounding.
-
-Use the same pole masses, couplings, and barrier factors in `ld.k_matrix`
-and `ld.p_vector`. Each builder accepts its own optional `background`. Pass
-their results to `ld.f_vector(s, pole_masses=masses, k=k, p=p, phase_space=c)`.
-The solve uses the pole factors and the proof can certify through a bare pole
-when the coupled system remains invertible.
-
-With a proven model envelope, acceptance compares the interval target weight
-against a threshold built from random bits. The run fails if the proof cannot
-establish a finite positive ceiling and nonnegative model weights, or if
-binary64 intervals cannot resolve a particular acceptance comparison. Weight
-diagnostics use interval midpoints. Omitting the model selects the existing
-phase-space-only mode.
+To include a physical intensity in the weight, follow the model-envelope
+example in {doc}`modeled-mc`.
 
 ## Add generated event indices
 

@@ -62,7 +62,9 @@ seam and enclose each part.
 An event box can also contain four-momentum components, for example
 `{"p4": {"beam": {"e": (4.0, 5.0), "pz": (4.0, 5.0)}}}`. Supply the
 components the model reads. To vary parameters over a box for fixed events,
-pass a local dataset. Real results have shape `(n_events, 2)`. Complex results
+pass a local dataset in place of `event_bounds`. Without a dataset,
+`real=True` returns `(lo, hi)` for the real part and the default returns
+`((re_lo, re_hi), (im_lo, im_hi))`. With a dataset, real results have shape `(n_events, 2)`. Complex results
 have shape `(n_events, 2, 2)` with real bounds followed by imaginary bounds.
 
 The bounds are outward-rounded. Repeated inputs and correlations can widen
@@ -70,9 +72,10 @@ them, and subdivision can improve the enclosure. `IntervalDomainError` means
 an operation could not be verified over the entire box, for example when a
 denominator may vanish or a matrix solve could not be certified. These bounds
 cover the source expression after domain-preserving CAS rewrites, using
-principal complex branches for `sqrt` and `log`. At the negative-real cut, the
-axis takes the value from the upper half-plane. Equivalent rewrites can change
-enclosure width.
+the real domains for `sqrt` and `log`. Use `csqrt` and `clog` for principal
+complex branches. A negative real input then takes its value on the upper rim
+of the cut. A box spanning both sides must enclose values on both sides.
+Equivalent expressions can give different enclosure widths.
 
 When the model selects a single solve component and the matrix is independent
 of the free parameters, the evaluator can reuse a verified inverse row for
