@@ -137,6 +137,58 @@ class IntervalModelTests(unittest.TestCase):
         dataset = ld.Dataset.from_arrays(p4s={'beam': np.array([[5.0, 0.0, 0.0, 3.0]])}, scalars={})
         np.testing.assert_equal(model.evaluate_bounded(dataset, real=True), [[2.0, 2.0]])
 
+    def test_rectangular_gram_matrices_keep_squared_norm_bounds(self) -> None:
+        x = ld.parameter('x', bounds=(-2.0, 2.0))
+        b = ld.matrix([[x, 1j, 1], [1 - 2j, x, -1]])
+        for rho, right, a in (
+            (b.H @ b, b, ld.vector([1j, x, 1])),
+            (b @ b.H, b.H, ld.vector([x, 1j])),
+        ):
+            reference = ld.Model((right @ a).norm_sqr()).evaluate_bounded()
+            for expression in (rho.quadratic_form(a), a.vdot(rho @ a)):
+                model = ld.Model.from_json(ld.Model(expression).to_json())
+                np.testing.assert_allclose(model.evaluate_bounded(), reference)
+                assert model.evaluate_bounded(real=True)[0] >= 0
+
+    def test_weighted_projectors_keep_signed_weights_and_domains(self) -> None:
+        x = ld.parameter('x', bounds=(-2.0, 2.0))
+        u = ld.vector([1, 1j])
+        v = ld.vector([1j, 2])
+        a = ld.vector([x, 1j])
+        weight = ld.parameter('w', bounds=(-1.0, 1.0))
+        rho = weight * u.projector() + v.projector() * 0.25
+        model = ld.Model(rho.quadratic_form(a))
+        reference = ld.Model(weight * u.vdot(a).norm_sqr() + 0.25 * v.vdot(a).norm_sqr())
+        assert model.evaluate_bounded() == reference.evaluate_bounded()
+        assert model.evaluate_bounded(real=True)[0] < 0
+        assert model.evaluate_bounded(parameters={'w': 0}, real=True)[0] >= 0
+        singular = ld.vector([1 / x, 1]).projector()
+        with self.assertRaisesRegex(ld.IntervalDomainError, 'Div.*denominator'):
+            ld.Model((weight * singular).quadratic_form(a)).evaluate_bounded(parameters={'w': 0})
+
+    def test_normalized_overlap_conjugates_and_checks_the_divisor(self) -> None:
+        x = ld.parameter('x', bounds=(-1.0, 1.0))
+        a = ld.vector([1j, 3])
+        column = ld.vector([2, 1j]) / ld.complex(x, 1.0)
+        overlap = ld.Model(column.vdot(a))
+        for point in (-1.0, 0.0, 1.0):
+            value = -1j / (point - 1j)
+            np.testing.assert_allclose(overlap.evaluate(parameters=[point]), value)
+            (re_lo, re_hi), (im_lo, im_hi) = overlap.evaluate_bounded(parameters=[point])
+            assert re_lo <= value.real <= re_hi
+            assert im_lo <= value.imag <= im_hi
+        singular = ld.vector([2, 1j]) / x
+        with self.assertRaisesRegex(ld.IntervalDomainError, 'Div.*denominator'):
+            ld.Model(singular.projector().quadratic_form(a)).evaluate_bounded()
+
+    def test_modified_adjoint_and_mixed_vectors_are_not_gram_forms(self) -> None:
+        b = ld.matrix([[1, 0], [0, 1j]])
+        a = ld.vector([0, 1])
+        edited = b.H.set((1, 1), 1j)
+        assert ld.Model((b @ edited).quadratic_form(a)).evaluate_bounded(real=True) == (-1.0, -1.0)
+        opposite = ld.vector([0, -1])
+        assert ld.Model(opposite.vdot(a.projector() @ a)).evaluate_bounded(real=True) == (-1.0, -1.0)
+
     def test_k_matrix_intensity_encloses_closed_form(self) -> None:
         s = ld.scalar('s')
         masses = ld.vector([2.0])

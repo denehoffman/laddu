@@ -428,6 +428,28 @@ fn trigonometric_polynomials_use_the_actual_phase_interval() {
 }
 
 #[test]
+fn rank_one_gram_uses_the_same_box_as_the_explicit_norm() {
+    let x = Expr::from(parameter!("x"));
+    let b = matrix([[1.0], [-1.0]]);
+    let a = vector([x, 1.0.into()]);
+    let rho = matmul(&b, b.dagger().unwrap());
+    let expression = rho.quadratic_form(&a).unwrap();
+    let domain = [Interval::new(-1.0, 1.0)];
+    let bounded = prepare(&expression).bounds(&domain, &[]).unwrap();
+    assert_eq!(bounded.re.bounds(), (0.0, 4.0));
+    let raw = CompiledModel::from_expr_with_options(
+        &expression,
+        &CompileOptions::without_optimizations(),
+    )
+    .unwrap();
+    let dense = IntervalModel::prepare(&raw)
+        .unwrap()
+        .bounds(&domain, &[])
+        .unwrap();
+    assert!(dense.re.inf() < 0.0);
+}
+
+#[test]
 fn bounded_cas_tightens_total_expressions_and_keeps_partial_operations() {
     let x = Expr::from(parameter!("x"));
     let trig_identity = |argument: &Expr| argument.sin().powi(2) + argument.cos().powi(2);
