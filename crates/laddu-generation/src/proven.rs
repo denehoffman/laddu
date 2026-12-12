@@ -11,7 +11,7 @@ use laddu_runtime::interval::{EventInput, IntervalModel};
 
 use super::*;
 
-const MAX_SUBDIVISIONS: usize = 1_024;
+use laddu_physics::generation::proven_azimuth;
 
 fn unit_interval() -> Interval {
     Interval::new(0.0, 1.0)
@@ -82,7 +82,13 @@ impl CertifiedModel {
     pub(super) fn envelope(
         &self,
         generator: &ChannelGenerator,
+        max_box_evaluations: usize,
     ) -> GenerationResult<ProvenEnvelopeReport> {
+        if max_box_evaluations == 0 {
+            return Err(GenerationError::InvalidConfiguration(
+                "max_box_evaluations must be positive".into(),
+            ));
+        }
         let plan = ProposalBounds::new(generator)?;
         let mut pending = BinaryHeap::new();
         let mut finished = Interval::EMPTY;
@@ -125,7 +131,7 @@ impl CertifiedModel {
             if cell.bounds.as_ref().is_ok_and(|bounds| bounds.is_empty()) {
                 continue;
             }
-            if subdivisions == MAX_SUBDIVISIONS {
+            if max_box_evaluations - cells < 2 {
                 finished = finished.convex_hull(cell.bounds?);
                 for remaining in pending {
                     finished = finished.convex_hull(remaining.bounds?);
@@ -139,38 +145,65 @@ impl CertifiedModel {
                 finished = finished.convex_hull(*bounds);
                 continue;
             }
-            let split = cell
+            // Probe the widest coordinates first. Compare the worse child,
+            // then the better one. A verified child always beats an unresolved
+            // one. Retain the first (widest) coordinate on a complete tie.
+            let mut axes = cell
                 .domain
                 .iter()
                 .zip(&plan.domain)
                 .enumerate()
                 .filter_map(|(i, (interval, original))| {
-                    let middle = interval.mid();
-                    (interval.inf() < middle && middle < interval.sup())
-                        .then(|| (i, middle, interval.wid() / original.wid()))
+                    let mid = interval.mid();
+                    (interval.inf() < mid && mid < interval.sup())
+                        .then(|| (i, mid, interval.wid() / original.wid()))
                 })
-                .max_by(|left, right| left.2.total_cmp(&right.2));
-            let Some((axis, middle, _)) = split else {
+                .collect::<Vec<_>>();
+            axes.sort_by(|a, b| b.2.total_cmp(&a.2));
+            let mut best: Option<([f64; 2], [Cell; 2])> = None;
+            for (axis, middle, _) in axes {
+                if max_box_evaluations - cells < 2 {
+                    break;
+                }
+                let interval = cell.domain[axis];
+                let children = [
+                    Interval::new(interval.inf(), middle),
+                    Interval::new(middle, interval.sup()),
+                ]
+                .map(|part| {
+                    let mut domain = cell.domain.clone();
+                    domain[axis] = part;
+                    let mut child = candidate(domain, cells);
+                    cells += 1;
+                    // A certified parent also bounds every child, even if its
+                    // independent evaluation fails to reproduce that proof.
+                    if let Ok(parent) = &cell.bounds {
+                        child.bounds = Ok(match child.bounds {
+                            Ok(bounds) => bounds.intersection(*parent),
+                            Err(_) => *parent,
+                        });
+                    }
+                    child
+                });
+                let mut score = children.each_ref().map(|child| {
+                    child.bounds.as_ref().map_or(f64::INFINITY, |bounds| {
+                        if bounds.is_empty() {
+                            f64::NEG_INFINITY
+                        } else {
+                            bounds.sup()
+                        }
+                    })
+                });
+                score.sort_by(|a, b| b.total_cmp(a));
+                if best.as_ref().is_none_or(|(previous, _)| score < *previous) {
+                    best = Some((score, children));
+                }
+            }
+            let Some((_, children)) = best else {
                 finished = finished.convex_hull(cell.bounds?);
                 continue;
             };
-            let mut lower = cell.domain.clone();
-            let mut upper = cell.domain;
-            lower[axis] = Interval::new(lower[axis].inf(), middle);
-            upper[axis] = Interval::new(middle, upper[axis].sup());
-            for domain in [lower, upper] {
-                let mut child = candidate(domain, cells);
-                // Both enclosures cover the child. Retain the tighter bounds
-                // when a different interval evaluation order widens a child.
-                if let Ok(parent) = &cell.bounds {
-                    child.bounds = Ok(match child.bounds {
-                        Ok(bounds) => bounds.intersection(*parent),
-                        Err(_) => *parent,
-                    });
-                }
-                pending.push(child);
-                cells += 1;
-            }
+            pending.extend(children);
             subdivisions += 1;
         }
         if !finite(finished) || finished.sup() <= 0.0 {
@@ -182,9 +215,10 @@ impl CertifiedModel {
         Ok(ProvenEnvelopeReport {
             weight_interval: finished,
             maximum_weight: finished.sup(),
-            continuous_dimensions: plan.continuous_dimensions,
+            continuous_dimensions: plan.domain.len(),
             piecewise_regions: plan.piecewise_regions,
             subdivisions,
+            box_evaluations: cells,
         })
     }
 
@@ -404,9 +438,8 @@ struct ProposalBounds {
     domain: Vec<Interval>,
     initials: Vec<InitialBounds>,
     masses: Vec<Option<usize>>,
-    angles: Vec<Option<usize>>,
+    angles: Vec<[usize; 2]>,
     scalars: Vec<ScalarBounds>,
-    continuous_dimensions: usize,
     piecewise_regions: usize,
 }
 
@@ -554,28 +587,12 @@ impl ProposalBounds {
             })
             .collect();
         let mut angles = Vec::new();
-        let mut analytically_bounded = 0;
         for vertex in &generator.vertices {
             let (_, regions) = vertex.proposal.proven_domain_metadata();
             piecewise_regions = piecewise_regions.saturating_mul(regions);
-            match &vertex.proposal {
-                VertexProposal::TwoBodyDecay => {
-                    angles.push(Some(append(&mut domain, unit_interval())));
-                    analytically_bounded += 1; // azimuth
-                }
-                VertexProposal::TwoBodyScattering { proposal }
-                    if proposal.has_proven_uniform_floor() =>
-                {
-                    angles.push(None);
-                    analytically_bounded += 2; // transfer and azimuth
-                }
-                VertexProposal::TwoBodyScattering { .. } => {
-                    return Err(GenerationError::InvalidConfiguration(format!(
-                        "proving the model envelope for scattering at `{}` requires a uniform transfer component",
-                        vertex.name
-                    )));
-                }
-            }
+            angles.push(std::array::from_fn(|_| {
+                append(&mut domain, unit_interval())
+            }));
         }
         let scalars = generator
             .scalar_sources
@@ -587,7 +604,6 @@ impl ProposalBounds {
             })
             .collect::<GenerationResult<_>>()?;
         Ok(Self {
-            continuous_dimensions: domain.len() + analytically_bounded,
             domain,
             initials,
             masses,
@@ -651,7 +667,8 @@ impl ProposalBounds {
             };
             masses.push(mass);
         }
-        for (vertex, angle) in generator.vertices.iter().zip(&self.angles) {
+        for (vertex, &[polar, azimuth]) in generator.vertices.iter().zip(&self.angles) {
+            let (sin_phi, cos_phi) = proven_azimuth(domain[azimuth]);
             let correction = match &vertex.proposal {
                 VertexProposal::TwoBodyDecay => {
                     let parent = vertex.incoming[0];
@@ -662,11 +679,9 @@ impl ProposalBounds {
                     if correction.is_empty() || correction.sup() <= 0.0 {
                         return Ok(None);
                     }
-                    let cos_theta =
-                        2.0 * domain[angle.expect("decay has a polar coordinate")] - 1.0;
-                    let transverse =
-                        (Interval::ONE - cos_theta.sqr()).sqrt() * Interval::new(-1.0, 1.0);
-                    let direction = [transverse, transverse, cos_theta];
+                    let cos_theta = 2.0 * domain[polar] - 1.0;
+                    let transverse = (Interval::ONE - cos_theta.sqr()).sqrt();
+                    let direction = [transverse * cos_phi, transverse * sin_phi, cos_theta];
                     let parent = p4s[parent];
                     for (out, sign) in [(a, 1.0), (b, -1.0)] {
                         let boosted = boost_decay(
@@ -683,7 +698,7 @@ impl ProposalBounds {
                     let [a, b] = [vertex.incoming[0], vertex.incoming[1]];
                     let incoming = sum_p4([p4s[a], p4s[b]]);
                     let root = invariant_squared(incoming).sqrt();
-                    let correction = proposal.proven_weight_from_uniform_floor(
+                    let scattering = proposal.proven_scattering(
                         root,
                         [a, b].map(|edge| {
                             (
@@ -693,15 +708,31 @@ impl ProposalBounds {
                         }),
                         [vertex.outgoing[0], vertex.outgoing[1]]
                             .map(|edge| (generator.edges[edge].name.as_str(), masses[edge])),
+                        domain[polar],
                     )?;
+                    let correction = scattering.weight;
                     if correction.is_empty() || correction.sup() <= 0.0 {
                         return Ok(None);
                     }
-                    // Successful scattering events passed conservation and
-                    // on-shell validation. These bounds are independent of
-                    // the sampled azimuth and the scattering-frame basis.
-                    for &out in &vertex.outgoing {
-                        p4s[out] = validated_output(incoming[0], masses[out]);
+                    let paired = vertex.incoming[scattering.paired_in];
+                    let beta = velocity(incoming);
+                    let [_, x, y, z] = boost(p4s[paired], beta.map(|v| -v));
+                    let direction =
+                        scattering_direction([x, y, z], scattering.cos_theta, sin_phi, cos_phi);
+                    for (i, &out) in vertex.outgoing.iter().enumerate() {
+                        let validated = validated_output(incoming[0], masses[out]);
+                        p4s[out] = match direction {
+                            Some(direction) => {
+                                let sign = if i == scattering.paired_out { 1. } else { -1. };
+                                let boosted = boost_decay(
+                                    incoming,
+                                    direction.map(|p| p * sign * scattering.momentum),
+                                    masses[out],
+                                );
+                                std::array::from_fn(|j| boosted[j].intersection(validated[j]))
+                            }
+                            None => validated,
+                        };
                     }
                     correction
                 }
@@ -820,9 +851,58 @@ fn dot(a: [Interval; 3], b: [Interval; 3]) -> Interval {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
-fn boost_decay([parent_e, x, y, z]: P4, p: [Interval; 3], mass: Interval) -> P4 {
+fn cross(a: [Interval; 3], b: [Interval; 3]) -> [Interval; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+fn normalized(p: [Interval; 3]) -> Option<[Interval; 3]> {
+    let norm = spatial_squared(p).sqrt();
+    (finite(norm) && norm.inf() > 0.).then(|| p.map(|v| v / norm))
+}
+
+fn scattering_direction(
+    axis: [Interval; 3],
+    cos_theta: Interval,
+    sin_phi: Interval,
+    cos_phi: Interval,
+) -> Option<[Interval; 3]> {
+    let z = normalized(axis)?;
+    let sin_theta = (Interval::ONE - cos_theta.sqr()).max(Interval::ZERO).sqrt();
+    let direction = |seed| {
+        let x = normalized(cross(seed, z))?;
+        let y = cross(z, x);
+        Some(std::array::from_fn::<_, 3, _>(|i| {
+            z[i] * cos_theta + x[i] * (sin_theta * cos_phi) + y[i] * (sin_theta * sin_phi)
+        }))
+    };
+    let [zero, one] = [Interval::ZERO, Interval::ONE];
+    let mut result = [Interval::EMPTY; 3];
+    // At a seed switch both bases can occur on the same box.
+    if z[2].abs().inf() < 0.9 {
+        result = direction([zero, zero, one])?;
+    }
+    if z[2].abs().sup() >= 0.9 {
+        let other = direction([one, zero, zero])?;
+        result = std::array::from_fn(|i| result[i].convex_hull(other[i]));
+    }
+    Some(result)
+}
+
+fn velocity([e, x, y, z]: P4) -> [Interval; 3] {
+    [x, y, z].map(|p| p / e)
+}
+
+fn boost_decay(parent: P4, p: [Interval; 3], mass: Interval) -> P4 {
     let energy = (mass.sqr() + spatial_squared(p)).sqrt();
-    let beta = [x, y, z].map(|component| component / parent_e);
+    boost([energy, p[0], p[1], p[2]], velocity(parent))
+}
+
+fn boost([energy, x, y, z]: P4, beta: [Interval; 3]) -> P4 {
+    let p = [x, y, z];
     let beta_squared = spatial_squared(beta);
     if beta_squared.sup() == 0.0 {
         return [energy, p[0], p[1], p[2]];
@@ -904,6 +984,129 @@ mod tests {
         assert!(invariant_squared(point(p4)).subset(bounds));
         assert!(!bounds.contains(1.08_f64.powi(2)));
         assert!(!bounds.contains(1.36_f64.powi(2)));
+    }
+
+    #[test]
+    fn seven_coordinate_boxes_enclose_replayed_scattering_and_decay() {
+        use laddu_physics::quantum::ParticleProperties;
+        for beam in [RealVec4::new(3., 0., 0., 3.), RealVec4::new(3., 3., 0., 0.)] {
+            let particle = |m| ParticleProperties::unknown().with_mass(m);
+            let mut channel = Channel::new("replayed cascade");
+            channel
+                .edge("beam")
+                .properties(&particle(0.))
+                .initial_p4(beam);
+            channel
+                .edge("target")
+                .properties(&particle(1.))
+                .initial_p4(RealVec4::new(1., 0., 0., 0.));
+            channel
+                .edge("X")
+                .mass_proposal(MassProposal::uniform(1., 1.3));
+            for (edge, m) in [("recoil", 1.), ("a", 0.2), ("b", 0.3)] {
+                channel.edge(edge).properties(&particle(m));
+            }
+            channel
+                .vertex("production")
+                .incoming(["target", "beam"])
+                .outgoing(["recoil", "X"])
+                .generation(VertexProposal::t_exchange(
+                    ("beam", "X"),
+                    TDistribution::mixture([
+                        (0.2, TComponent::Uniform),
+                        (0.8, TComponent::Exponential { slope: 4.0 }),
+                    ])
+                    .with_limits(Some(-1.), Some(-0.7))
+                    .unwrap(),
+                ));
+            channel.vertex("decay").incoming(["X"]).outgoing(["a", "b"]);
+            let generator = ChannelGenerator::new(channel)
+                .unwrap()
+                .with_scalar("P", ScalarSource::uniform(0.2, 0.8))
+                .unwrap()
+                .with_scalar("angle", ScalarSource::uniform(0., PI))
+                .unwrap();
+            let plan = ProposalBounds::new(&generator).unwrap();
+            assert_eq!(plan.domain.len(), 7);
+            let edge = generator.edge_names.iter().position(|e| e == "X").unwrap();
+            for index in 0..64 {
+                let rng = |object| ProposalRng::new(derive_seed(17, 0, index, object));
+                let near = |u: f64| Interval::new((u - 1e-9).max(0.), (u + 1e-9).min(1.));
+                let mut domain = plan.domain.clone();
+                domain[plan.masses[edge].unwrap()] = near(rng(1 + edge as u64).uniform());
+                let mut scatter = rng(10000);
+                let uniform = scatter.uniform() < 0.2;
+                let u = scatter.uniform();
+                // Here the configured [-1, -0.7] lies inside the physical support.
+                // Replay the sampled transfer as a fraction of that interval.
+                let slope_width = 4.0_f64 * 0.3;
+                let fraction = if uniform {
+                    u
+                } else {
+                    (u * slope_width.exp_m1()).ln_1p() / slope_width
+                };
+                domain[plan.angles[0][0]] = near(fraction);
+                domain[plan.angles[0][1]] = near(scatter.uniform());
+                let mut decay = rng(10001);
+                domain[plan.angles[1][0]] = near(decay.uniform());
+                domain[plan.angles[1][1]] = near(decay.uniform());
+                for (i, scalar) in plan.scalars.iter().enumerate() {
+                    let ScalarBounds::Uniform { coordinate, .. } = scalar else {
+                        unreachable!()
+                    };
+                    domain[*coordinate] = near(rng(20000 + i as u64).uniform());
+                }
+                let event = generator.propose(index, 17, 0, None).unwrap();
+                let bounds = plan.evaluate(&generator, &domain).unwrap().unwrap();
+                assert!(bounds.weight.contains(event.proposal_weight));
+                for (i, &p4) in event.p4s.iter().enumerate() {
+                    for (actual, enclosure) in point(p4).into_iter().zip(bounds.p4s[i]) {
+                        assert!(
+                            actual.subset(enclosure),
+                            "{}: {actual} outside {enclosure}",
+                            generator.edge_names[i]
+                        );
+                        assert!(
+                            enclosure.wid() < 1e-4,
+                            "{}: {enclosure}",
+                            generator.edge_names[i]
+                        );
+                    }
+                }
+                for (bound, value) in bounds.scalars.iter().zip(event.scalars) {
+                    assert!(bound.contains(value));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn scattering_box_straddling_the_basis_switch_covers_both_frames() {
+        use laddu_physics::vectors::RealVec3;
+        let pz = Interval::new(0.8999, 0.9001);
+        let px = (Interval::ONE - pz.sqr()).sqrt();
+        // At theta=pi/2 and phi=0 the outgoing direction is the frame's x axis.
+        let bounds = scattering_direction(
+            [px, Interval::ZERO, pz],
+            Interval::ZERO,
+            Interval::ZERO,
+            Interval::ONE,
+        )
+        .unwrap();
+        for z_value in [pz.inf(), pz.sup()] {
+            let z = RealVec3::new((1. - z_value * z_value).sqrt(), 0., z_value)
+                .unit()
+                .unwrap();
+            let seed = if z.z.abs() < 0.9 {
+                RealVec3::new(0., 0., 1.)
+            } else {
+                RealVec3::new(1., 0., 0.)
+            };
+            let x = seed.cross(&z).unit().unwrap();
+            for (bound, component) in bounds.iter().zip([x.x, x.y, x.z]) {
+                assert!(bound.contains(component));
+            }
+        }
     }
 
     #[test]

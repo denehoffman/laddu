@@ -341,7 +341,6 @@ class ProvenEnvelopeTests(unittest.TestCase):
         s = channel.s('X')
         pole_mass = 1.19
         second_channel_masses = (0.585, 0.61)
-        second_threshold = sum(second_channel_masses)
         pole_masses = ld.vector([pole_mass])
         couplings = ld.matrix([[0.30], [0.18]])
         barriers = ld.matrix([[1.0], [1.0]])
@@ -375,23 +374,55 @@ class ProvenEnvelopeTests(unittest.TestCase):
         # Its two eigenvalues are (1 + P)/2 and (1 - P)/2.
         polarization = ld.scalar('beam_polarization')
         phase = ld.cis(ld.scalar('polarization_angle'))
-        parallel = (phase * production_plus - phase.conj() * production_minus) / math.sqrt(2.0)
-        perpendicular = (phase * production_plus + phase.conj() * production_minus) / math.sqrt(2.0)
-        production_intensity = 0.5 * (
-            (1.0 + polarization) * parallel.norm_sqr() + (1.0 - polarization) * perpendicular.norm_sqr()
+        helicities = (line_shape * decay_wave) * ld.vector([production_plus, production_minus])
+        parallel = ld.vector([phase.conj(), -phase]) / math.sqrt(2.0)
+        perpendicular = ld.vector([phase.conj(), phase]) / math.sqrt(2.0)
+        w_parallel = (1.0 + polarization) / 2.0
+        w_perpendicular = (1.0 - polarization) / 2.0
+        rho = w_parallel * parallel.projector() + w_perpendicular * perpendicular.projector()
+        common_intensity = line_shape.norm_sqr() * decay_wave.norm_sqr()
+        model = ld.Model(rho.quadratic_form(helicities))
+        # Independent scalar expression for the same intensity and rejection ceiling.
+        plus = phase * production_plus
+        minus = phase.conj() * production_minus
+        explicit = ld.Model(
+            common_intensity
+            * (
+                w_parallel * ((plus - minus) / math.sqrt(2.0)).norm_sqr()
+                + w_perpendicular * ((plus + minus) / math.sqrt(2.0)).norm_sqr()
+            )
         )
-        # The line shape and decay wave are common to both photon helicities.
-        model = ld.Model(line_shape.norm_sqr() * decay_wave.norm_sqr() * production_intensity)
 
         envelope = generator.model_envelope(model)
+        assert envelope.continuous_dimensions == 7
+        np.testing.assert_allclose(
+            envelope.weight_interval, generator.model_envelope(explicit).weight_interval, rtol=1e-12, atol=0
+        )
         events, report = generator.unweighted(
             N_EVENTS, model=model, proven_envelope=True, max_proposals=20_000, seed=61
         )
+        np.testing.assert_allclose(model.evaluate(events), explicit.evaluate(events), atol=1e-13)
         mass = np.sqrt(np.asarray(ld.Model(s).evaluate(events, real=True)))
         assert len(events) == N_EVENTS
-        assert mass.min() < pole_mass < second_threshold < mass.max()
+        assert mass.min() < pole_mass < sum(second_channel_masses) < mass.max()
         assert report.proven_weight_interval == envelope.weight_interval
         assert report.maximum_weight <= envelope.maximum_weight
+
+    def test_proof_budgets_count_box_evaluations(self) -> None:
+        generator = decay_generator()
+        model = ld.Model(2.0 + ld.Vec4.event('a').px)
+        for budget, expected in [(1, 1), (2, 1), (3, 3), (4, 3), (5, 5)]:
+            proof = generator.model_envelope(model, max_box_evaluations=budget)
+            assert proof.box_evaluations == expected
+            assert generator.phase_space_envelope(max_box_evaluations=budget).box_evaluations <= budget
+        _, report = generator.unweighted(1, model=model, proven_envelope=True, max_box_evaluations=5)
+        assert report.proven_box_evaluations == 5
+        _, phase_report = generator.unweighted(1, proven_envelope=True, max_box_evaluations=1)
+        assert phase_report.proven_box_evaluations == 1
+        with self.assertRaisesRegex(ld.LadduError, 'must be positive'):
+            generator.model_envelope(model, max_box_evaluations=0)
+        with self.assertRaisesRegex(ValueError, 'requires a proven envelope'):
+            generator.unweighted(1, model=model, max_box_evaluations=5)
 
     def test_model_envelope_reports_missing_event_input(self) -> None:
         generator = decay_generator()

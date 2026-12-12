@@ -41,6 +41,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let unweighted = UnweightedConfig {
         events: EVENTS,
         max_proposals: None,
+        max_box_evaluations: None,
         memory: MemoryBudget::Bytes(256 * 1024 * 1024),
         seed: SEED.wrapping_add(1),
         diagnostics: true,
