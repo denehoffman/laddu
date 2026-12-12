@@ -633,7 +633,9 @@ impl CompiledModel {
         if !self.options.optimize {
             return Ok(std::borrow::Cow::Borrowed(source));
         }
-        let search = Cas::import(source.clone(), self.options.optimization_budget).search_bounded();
+        let source = crate::quadratic_forms::rewrite(source)?;
+        let search =
+            Cas::import(source.into_owned(), self.options.optimization_budget).search_bounded();
         let (graph, _) = search.extract_execution_with_solver_seconds(0.0)?;
         Ok(std::borrow::Cow::Owned(graph))
     }

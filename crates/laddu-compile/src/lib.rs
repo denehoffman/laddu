@@ -10,6 +10,7 @@ pub mod facts;
 mod graph_utils;
 mod model;
 mod normalization;
+mod quadratic_forms;
 mod reduction;
 
 pub use cas::{OptimizationBudget, OptimizationDiagnostics};

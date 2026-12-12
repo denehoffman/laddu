@@ -2326,6 +2326,17 @@ fn binary(op: BinaryOp, lhs: impl Into<Expr>, rhs: impl Into<Expr>) -> Expr {
     let lhs = lhs.into();
     let rhs = rhs.into();
     match (lhs.is_tensor_syntax(), rhs.is_tensor_syntax()) {
+        (true, true) if op == BinaryOp::Add => {
+            if let Ok(shape @ ExprShape::Matrix { rows, cols }) = lhs.shape()
+                && rhs.shape() == Ok(shape)
+            {
+                return matrix_with(rows, cols, |i, j| {
+                    lhs.matrix_element(i, j) + rhs.matrix_element(i, j)
+                })
+                .expect("adding same-shaped matrices preserves dimensions");
+            }
+            Expr::new(DagNodeKind::Binary { op, lhs, rhs })
+        }
         (true, false) if op != BinaryOp::Atan2 => Expr::new(DagNodeKind::TensorScalar {
             op,
             tensor: lhs,
