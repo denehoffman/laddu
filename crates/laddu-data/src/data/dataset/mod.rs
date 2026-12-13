@@ -491,6 +491,71 @@ impl Dataset {
         self.bootstrap_grouping.is_some()
     }
 
+    /// Versioned replay checksums for the sampling configuration, ordered rows and weights.
+    /// Read through the same view as bootstrap so filtered rows retain their original keys.
+    #[doc(hidden)]
+    pub fn bootstrap_fingerprint(&self) -> LadduDataResult<[u64; 3]> {
+        const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+        fn feed(hash: &mut u64, bytes: &[u8]) {
+            for byte in bytes {
+                *hash = (*hash ^ u64::from(*byte)).wrapping_mul(0x100_0000_01b3);
+            }
+        }
+        fn name(hash: &mut u64, text: &str) {
+            feed(hash, &(text.len() as u64).to_le_bytes());
+            feed(hash, text.as_bytes());
+        }
+
+        let schema = self.schema()?;
+        let mut sampling = OFFSET;
+        name(&mut sampling, "laddu-poisson-v1");
+        if let Some(groups) = &self.bootstrap_grouping {
+            name(&mut sampling, &groups.namespace);
+            for column in groups.columns.iter() {
+                name(&mut sampling, column);
+            }
+        }
+        let mut rows = OFFSET;
+        for names in [schema.p4s(), schema.scalars()] {
+            feed(&mut rows, &(names.len() as u64).to_le_bytes());
+            for column in names {
+                name(&mut rows, column);
+            }
+        }
+        feed(&mut rows, &(schema.n_columns() as u64).to_le_bytes());
+        for (column, _) in schema.columns() {
+            name(&mut rows, column);
+        }
+        let mut weights = OFFSET;
+        visit_events(
+            self,
+            DatasetExecutionPlan::resolve(self, self.plan)?,
+            |event, id| {
+                let key = match &self.bootstrap_grouping {
+                    Some(groups) => groups.key(event.batch, event.row)?,
+                    None => id,
+                };
+                feed(&mut rows, &key.to_le_bytes());
+                for index in 0..schema.n_p4s() {
+                    let p = event.p4(index);
+                    for value in [p.e, p.px, p.py, p.pz] {
+                        feed(&mut rows, &value.to_le_bytes());
+                    }
+                }
+                for index in 0..schema.n_scalars() {
+                    feed(&mut rows, &event.scalar(index).to_le_bytes());
+                }
+                for index in 0..schema.n_columns() {
+                    let value = ops::exact_integer(event.batch.column(index).at(event.row));
+                    feed(&mut rows, &value.to_le_bytes());
+                }
+                feed(&mut weights, &event.weight().to_le_bytes());
+                Ok(())
+            },
+        )?;
+        Ok([sampling, rows, weights])
+    }
+
     /// Applies deterministic Poisson bootstrap multiplicities to event weights.
     pub fn bootstrap(self, seed: u64) -> Self {
         let grouping = self.bootstrap_grouping.clone();
@@ -526,7 +591,7 @@ impl Dataset {
         visit_events(
             self,
             DatasetExecutionPlan::resolve(self, self.plan)?,
-            &mut f,
+            |event, _| f(event),
         )
     }
 

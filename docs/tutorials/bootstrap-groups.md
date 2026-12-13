@@ -63,3 +63,11 @@ replica reuse.
 Grouped draws are a different resampling identity from historical application
 hash conventions and independent-row draws. Record the grouping convention,
 columns, namespace and seed in application provenance before comparing ensembles.
+
+When a fit artifact contains a native bootstrap ensemble, replay checks the
+grouping, row order, event values and weights of the observed and accepted
+samples before rebuilding replicas. A different batch size is fine. Grouped
+multipliers are stable under reordering, but saved replay requires the
+original row order. Older artifacts without the sample checksums can still
+supply parameter values through `bind` and parameter draws through
+`ensemble.to_ensemble()`.

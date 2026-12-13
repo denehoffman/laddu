@@ -26,7 +26,7 @@ pub(super) fn eval_batch<F>(
     mut f: F,
 ) -> LadduDataResult<()>
 where
-    F: FnMut(Event<'_>) -> LadduDataResult<()>,
+    F: FnMut(Event<'_>, u64) -> LadduDataResult<()>,
 {
     'rows: for row in 0..batch.len() {
         let event_id = batch.row_ids().map_or(base + row as u64, |ids| ids[row]);
@@ -56,7 +56,7 @@ where
             }
         }
 
-        f(Event { batch, row, weight })?;
+        f(Event { batch, row, weight }, event_id)?;
     }
     Ok(())
 }
@@ -78,7 +78,7 @@ pub(super) fn materialize_batch(
     let mut assembler =
         BatchAssembler::with_weight_mode(Arc::clone(batch.schema()), batch.len(), store_weights);
 
-    eval_batch(batch, ops, base, |ev| {
+    eval_batch(batch, ops, base, |ev, _| {
         assembler.push_borrowed(ev, store_weights)
     })?;
 
@@ -123,7 +123,7 @@ pub(super) struct BootstrapGrouping {
 }
 
 impl BootstrapGrouping {
-    fn key(&self, batch: &EventBatch, row: usize) -> LadduDataResult<u64> {
+    pub(super) fn key(&self, batch: &EventBatch, row: usize) -> LadduDataResult<u64> {
         // FNV-1a over length-framed UTF-8 names and canonical signed 128-bit integers.
         // Integer widths do not change a logical key; uint64 never passes through f64.
         let mut hash = 0xcbf29ce484222325_u64;
@@ -141,18 +141,22 @@ impl BootstrapGrouping {
             let column = batch
                 .column_named(name)
                 .ok_or_else(|| LadduDataError::MissingColumn(crate::Name::from(name.as_str())))?;
-            let value: i128 = match column.at(row) {
-                ColumnValue::I8(value) => value.into(),
-                ColumnValue::U8(value) => value.into(),
-                ColumnValue::I16(value) => value.into(),
-                ColumnValue::U16(value) => value.into(),
-                ColumnValue::I32(value) => value.into(),
-                ColumnValue::U32(value) => value.into(),
-                ColumnValue::I64(value) => value.into(),
-                ColumnValue::U64(value) => value.into(),
-            };
+            let value = exact_integer(column.at(row));
             update(&value.to_le_bytes());
         }
         Ok(hash)
+    }
+}
+
+pub(super) fn exact_integer(value: ColumnValue) -> i128 {
+    match value {
+        ColumnValue::I8(value) => value.into(),
+        ColumnValue::U8(value) => value.into(),
+        ColumnValue::I16(value) => value.into(),
+        ColumnValue::U16(value) => value.into(),
+        ColumnValue::I32(value) => value.into(),
+        ColumnValue::U32(value) => value.into(),
+        ColumnValue::I64(value) => value.into(),
+        ColumnValue::U64(value) => value.into(),
     }
 }
