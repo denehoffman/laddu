@@ -541,6 +541,7 @@ fn validate_ensemble(
     let model_digest = likelihood.intensity_model_digest(term_name)?;
     let has_absolute_rate = likelihood.intensity_has_absolute_rate(term_name)?;
     if let Some(ensemble) = ensemble {
+        ensemble.check_population(likelihood)?;
         let names = likelihood
             .params()
             .free_params()

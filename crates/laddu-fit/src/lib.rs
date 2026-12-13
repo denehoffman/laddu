@@ -17,6 +17,7 @@ mod least_squares;
 pub use least_squares::LeastSquaresFitProblem;
 
 use std::{
+    collections::BTreeMap,
     iter::Sum,
     marker::PhantomData,
     ops::Add,
@@ -571,6 +572,7 @@ impl FitArtifact {
             draws: ensemble.draws().to_vec(),
             draw_ids: ensemble.draw_ids().to_vec(),
             bootstrap_seed: ensemble.bootstrap_seed(),
+            bootstrap_population: ensemble.bootstrap_population().cloned(),
             requires_external_datasets: ensemble.requires_external_replica_datasets(),
             failures: Vec::new(),
         });
@@ -831,6 +833,7 @@ pub struct FitEnsembleArtifact {
     draws: Vec<Vec<f64>>,
     draw_ids: Vec<u64>,
     bootstrap_seed: Option<u64>,
+    bootstrap_population: Option<BTreeMap<String, u64>>,
     requires_external_datasets: bool,
     failures: Vec<FailedReplica>,
 }
@@ -892,23 +895,14 @@ impl FitEnsembleArtifact {
         let Some(seed) = self.bootstrap_seed else {
             return self.to_parameter_ensemble();
         };
-        let replicas = self
-            .draw_ids
-            .iter()
-            .map(|draw_id| {
-                likelihood
-                    .bootstrap(seed.wrapping_add(*draw_id))
-                    .map(std::sync::Arc::new)
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        laddu_likelihood::Ensemble::with_replicas_and_source_id(
-            self.parameter_names.clone(),
-            self.draws.clone(),
-            replicas,
-            self.source_id,
-        )
-        .and_then(|ensemble| ensemble.with_bootstrap_metadata(self.draw_ids.clone(), seed))
-        .map_err(FitError::from)
+        let population = self.bootstrap_population.as_ref().ok_or_else(|| {
+            FitError::Artifact(
+                "bootstrap population is missing, so only parameter draws can be restored".into(),
+            )
+        })?;
+        self.to_parameter_ensemble()?
+            .restore_bootstrap(likelihood, seed, population)
+            .map_err(FitError::from)
     }
 }
 
@@ -1199,6 +1193,8 @@ struct EnsembleManifest {
     parameter_names: Vec<String>,
     draw_ids: Vec<u64>,
     bootstrap_seed: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bootstrap_population: Option<BTreeMap<String, u64>>,
     requires_external_datasets: bool,
     failures: Vec<(usize, Option<u64>, String)>,
 }
@@ -1364,6 +1360,7 @@ impl FitArtifact {
                 parameter_names: ensemble.parameter_names.clone(),
                 draw_ids: ensemble.draw_ids.clone(),
                 bootstrap_seed: ensemble.bootstrap_seed,
+                bootstrap_population: ensemble.bootstrap_population.clone(),
                 requires_external_datasets: ensemble.requires_external_datasets,
                 failures: ensemble
                     .failures
@@ -1633,6 +1630,7 @@ impl FitArtifact {
                     draws,
                     draw_ids: metadata.draw_ids,
                     bootstrap_seed: metadata.bootstrap_seed,
+                    bootstrap_population: metadata.bootstrap_population,
                     requires_external_datasets: metadata.requires_external_datasets,
                     failures: metadata
                         .failures

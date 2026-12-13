@@ -76,7 +76,7 @@ pub(super) fn visit_events<F>(
     mut f: F,
 ) -> LadduDataResult<()>
 where
-    F: FnMut(Event<'_>) -> LadduDataResult<()>,
+    F: FnMut(Event<'_>, u64) -> LadduDataResult<()>,
 {
     dataset
         .source_traversals
@@ -90,8 +90,8 @@ where
         let batch = batch?;
         let base = offset;
         offset += batch.len() as u64;
-        eval_batch(&batch, &ops, base, |event| {
-            f(event)?;
+        eval_batch(&batch, &ops, base, |event, id| {
+            f(event, id)?;
             stats.observe_weight(event.weight());
             Ok(())
         })?;

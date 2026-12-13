@@ -1,6 +1,8 @@
 # ruff: noqa: S101, PLR2004 -- explicit numerical test expectations
 """Physical-group Poisson draws stay paired through native datasets and fits."""
 
+import json
+
 import laddu as ld
 import numpy as np
 import pytest
@@ -179,3 +181,80 @@ def test_zero_group_multiplicity_is_absent_before_log_intensity_validation():
     assert value == pytest.approx(10.0)
     np.testing.assert_allclose(gradient, [12.0])
     assert [d.global_events for d in replica.diagnostics().datasets if d.role == 'observed'] == [1]
+
+
+def test_saved_bootstrap_checks_the_population_only_for_replay(tmp_path):
+    columns = {'run_number': np.full(6, 10), 'physical_event_number': np.array([11, 11, 12, 13, 13, 14])}
+    mc = ld.Dataset.from_arrays(p4s={}, scalars={'x': np.ones(6)})
+    model = ld.Model(ld.parameter('rate', initial=1.0, bounds=(1e-5, 20.0)) * ld.scalar('x'))
+
+    def problem(*, groups=('run_number', 'physical_event_number'), namespace='', weights=None, keys=None, accepted=mc):
+        data = ld.Dataset.from_arrays(
+            p4s={},
+            scalars={'x': np.ones(6)},
+            columns=columns if keys is None else keys,
+            weights=weights,
+            bootstrap_groups=groups,
+            bootstrap_namespace=namespace,
+        )
+        return ld.Likelihood([ld.ExtendedNLL(model, data=data, accepted_mc=accepted, name='signal')])
+
+    target = problem()
+    fit = target.fit()
+    assert isinstance(fit, ld.FitResult)
+    draws = target.bootstrap_fit(7, seed=42)
+    path = tmp_path / 'grouped.laddu'
+    fit.artifact().with_ensemble(draws).save(path)
+    saved = ld.FitArtifact.load(path)
+    context = saved.yield_context(problem(), 'signal', generated_mc=mc)
+    replay = context.selected_yield()
+    np.testing.assert_array_equal(replay.draws, [7, 4, 2, 7, 3, 4, 4])
+    with pytest.raises(ld.LadduError, match='paired bootstrap'):
+        (replay + 0.0).error(ensemble=True)
+    assert (replay * 2.0).error().error == pytest.approx(2 * np.sqrt(6))
+
+    axis = ld.Axis(ld.scalar('x'), edges=[0.0, 2.0])
+    bins = context.projection(axis).selected_estimate
+    fixed = target.yield_context('signal', generated_mc=mc, parameters=fit.values).projection(axis).selected_estimate
+    np.testing.assert_array_equal((fixed + bins).draws, (bins + fixed).draws)
+    np.testing.assert_array_equal(((fixed + bins) - bins).draws, np.full((7, 1), 6.0))
+    with pytest.raises(ld.LadduError, match='paired bootstrap'):
+        (fixed + bins).histogram(ensemble=True)
+
+    for changed, reason in (
+        (problem(groups=None), 'group'),
+        (problem(namespace='other'), 'group'),
+        (problem(keys={**columns, 'physical_event_number': columns['physical_event_number'][::-1]}), 'row'),
+        (problem(weights=[1.0, 0.5, 1.5, 1.0, 1.0, 1.0]), 'weight'),
+        (problem(accepted=dataset()), 'accepted'),
+    ):
+        saved.bind(changed)
+        with pytest.raises(ld.LadduError, match=reason):
+            saved.yield_context(changed, 'signal', generated_mc=mc)
+
+
+def test_legacy_bootstrap_can_restore_parameters_but_cannot_verify_replay(tmp_path):
+    signal, mc = term('signal')
+    likelihood = ld.Likelihood([signal])
+    fit = likelihood.fit()
+    assert isinstance(fit, ld.FitResult)
+    draws = likelihood.bootstrap_fit(3, seed=37)
+    path = tmp_path / 'legacy.laddu'
+    fit.artifact().with_ensemble(draws).save(path)
+    archive = path.read_bytes()
+    header = len(b'LADDUFIT\n')
+    start = header + 8
+    end = start + int.from_bytes(archive[header:start], 'little')
+    manifest = json.loads(archive[start:end])
+    del manifest['ensemble']['bootstrap_population']
+    encoded = json.dumps(manifest).encode()
+    path.write_bytes(archive[:header] + len(encoded).to_bytes(8, 'little') + encoded + archive[end:])
+
+    saved = ld.FitArtifact.load(path)
+    saved.bind(likelihood)
+    assert saved.ensemble is not None
+    restored = saved.ensemble.to_ensemble()
+    np.testing.assert_array_equal(restored.draws, draws.draws)
+    assert restored.source_id == draws.source_id
+    with pytest.raises(ld.LadduError, match='bootstrap population is missing'):
+        saved.yield_context(likelihood, 'signal', generated_mc=mc)

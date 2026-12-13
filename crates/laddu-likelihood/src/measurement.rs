@@ -4,7 +4,7 @@ use std::{
     collections::BTreeMap,
     hash::{BuildHasher, RandomState},
     sync::{
-        Arc, LazyLock,
+        Arc, LazyLock, Weak,
         atomic::{AtomicU64, Ordering},
     },
 };
@@ -51,6 +51,8 @@ pub struct Ensemble {
     replicas: Vec<Arc<Likelihood>>,
     replicas_share_event_rows: bool,
     bootstrap_seed: Option<u64>,
+    bootstrap_population: Option<BTreeMap<String, u64>>,
+    bootstrap_origin: Weak<Likelihood>,
 }
 
 /// Failure while constructing a paired bootstrap-fit ensemble.
@@ -142,6 +144,8 @@ impl Ensemble {
             replicas: Vec::new(),
             replicas_share_event_rows: false,
             bootstrap_seed: None,
+            bootstrap_population: None,
+            bootstrap_origin: Weak::new(),
         })
     }
 
@@ -289,10 +293,11 @@ impl Ensemble {
         let ensemble = if draws.is_empty() {
             None
         } else {
-            Some(
-                Self::with_replicas(parameter_names, draws, replicas)?
-                    .with_bootstrap_metadata(draw_ids, seed)?,
-            )
+            let mut ensemble = Self::with_replicas(parameter_names, draws, replicas)?
+                .with_bootstrap_metadata(draw_ids, seed)?;
+            ensemble.bootstrap_population = Some(bootstrap_population(likelihood)?);
+            ensemble.bootstrap_origin = Arc::downgrade(likelihood);
+            Some(ensemble)
         };
         Ok(PartialBootstrapFit { ensemble, failures })
     }
@@ -300,11 +305,17 @@ impl Ensemble {
     /// Store ordered draw identifiers, such as the original indices of successful fits.
     ///
     /// # Errors
-    /// Returns an error when IDs are unordered, duplicated, or differ in count from the draws.
+    /// Returns an error for unordered, duplicate or missing IDs, or when attempting
+    /// to relabel existing bootstrap replicas.
     pub fn with_draw_ids(mut self, draw_ids: Vec<u64>) -> LikelihoodResult<Self> {
         if draw_ids.len() != self.draws.len() || draw_ids.windows(2).any(|ids| ids[0] >= ids[1]) {
             return Err(invalid(
                 "draw identifiers must be strictly increasing and match the draws",
+            ));
+        }
+        if self.bootstrap_seed.is_some() && self.draw_ids != draw_ids {
+            return Err(invalid(
+                "cannot change the draw identifiers of paired bootstrap replicas",
             ));
         }
         self.draw_ids = draw_ids;
@@ -314,8 +325,13 @@ impl Ensemble {
     /// Attach provenance for deterministic bootstrap replicas.
     ///
     /// # Errors
-    /// Returns an error when IDs are invalid or the paired likelihoods are absent.
+    /// Returns an error when IDs are invalid, the paired likelihoods are absent, or the seed changes.
     pub fn with_bootstrap_metadata(self, draw_ids: Vec<u64>, seed: u64) -> LikelihoodResult<Self> {
+        if self.bootstrap_seed.is_some_and(|original| original != seed) {
+            return Err(invalid(
+                "cannot change the seed of paired bootstrap replicas",
+            ));
+        }
         let mut ensemble = self.with_draw_ids(draw_ids)?;
         if ensemble.replicas.len() != ensemble.draws.len() {
             return Err(invalid(
@@ -325,6 +341,42 @@ impl Ensemble {
         ensemble.bootstrap_seed = Some(seed);
         ensemble.replicas_share_event_rows = true;
         Ok(ensemble)
+    }
+
+    /// Internal metadata shared with the fit artifact writer.
+    #[doc(hidden)]
+    pub fn bootstrap_population(&self) -> Option<&BTreeMap<String, u64>> {
+        self.bootstrap_population.as_ref()
+    }
+
+    pub(crate) fn check_population(&self, likelihood: &Likelihood) -> LikelihoodResult<()> {
+        if let Some(expected) = &self.bootstrap_population
+            && !std::ptr::eq(self.bootstrap_origin.as_ptr(), likelihood)
+        {
+            check_bootstrap_population(likelihood, expected)?;
+        }
+        Ok(())
+    }
+
+    /// Restore the saved population before reconstructing any successful draws.
+    #[doc(hidden)]
+    pub fn restore_bootstrap(
+        mut self,
+        likelihood: &Arc<Likelihood>,
+        seed: u64,
+        population: &BTreeMap<String, u64>,
+    ) -> LikelihoodResult<Self> {
+        check_bootstrap_population(likelihood, population)?;
+        self.replicas = self
+            .draw_ids
+            .iter()
+            .map(|id| likelihood.bootstrap(seed.wrapping_add(*id)).map(Arc::new))
+            .collect::<LikelihoodResult<_>>()?;
+        self.bootstrap_seed = Some(seed);
+        self.replicas_share_event_rows = true;
+        self.bootstrap_population = Some(population.clone());
+        self.bootstrap_origin = Arc::downgrade(likelihood);
+        Ok(self)
     }
 
     /// Ordered draw identifiers paired with the parameter rows.
@@ -375,6 +427,49 @@ impl Ensemble {
     pub fn is_empty(&self) -> bool {
         self.draws.is_empty()
     }
+}
+
+// Structural fit binding remains dataset-independent. Only replay needs the
+// original ordered sample and each term's deterministic seed convention.
+fn bootstrap_population(likelihood: &Likelihood) -> LikelihoodResult<BTreeMap<String, u64>> {
+    let mut fields = BTreeMap::new();
+    for (index, term) in likelihood.terms().iter().enumerate() {
+        if term.as_intensity().is_none() {
+            continue;
+        }
+        let (observed, accepted) = likelihood.intensity_datasets(term.name())?;
+        if !term.bootstrap_uses_shared_seed() {
+            fields.insert(
+                format!("{} observed row seed offset", term.name()),
+                index as u64,
+            );
+        }
+        for (role, dataset) in [("observed", observed), ("accepted MC", accepted)] {
+            let [groups, rows, weights] = dataset.bootstrap_fingerprint()?;
+            if role == "observed" {
+                fields.insert(format!("{} {role} grouping", term.name()), groups);
+            }
+            fields.insert(format!("{} {role} rows", term.name()), rows);
+            fields.insert(format!("{} {role} weights", term.name()), weights);
+        }
+    }
+    Ok(fields)
+}
+
+fn check_bootstrap_population(
+    likelihood: &Likelihood,
+    expected: &BTreeMap<String, u64>,
+) -> LikelihoodResult<()> {
+    let actual = bootstrap_population(likelihood)?;
+    for (field, digest) in expected {
+        if actual.get(field) != Some(digest) {
+            return Err(invalid(format!("bootstrap replay mismatch in {field}")));
+        }
+    }
+    if expected.len() != actual.len() {
+        return Err(invalid("bootstrap replay term count differs"));
+    }
+    Ok(())
 }
 
 /// Dense, zero-based draws need no extra storage. Nonconsecutive successful
