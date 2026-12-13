@@ -250,8 +250,10 @@ parent_error = parent.total.error(
 
 The matrix rows follow the member order. It describes uncertainty in the
 external factors, independent of the fit. If the factors instead have paired
-draws from a joint measurement, use `Estimate(value, draws=...)` for each
-factor; corresponding draw positions stay paired. A fitted channel rate ratio alone
+draws from a joint measurement, use `Estimate(value, draws=..., source_id=...)`
+with the same source ID and draw order for each factor. Arithmetic and pooling
+reject mismatched sources or draw IDs. Only share an ID when the draws
+actually belong to the same ensemble. A fitted channel rate ratio alone
 does not give absolute branching fractions. If A and B exhaust the parent
 decays, `reaction_a.total + reaction_b.total` gives the parent cross section;
 otherwise an absolute branching fraction is needed to infer it.

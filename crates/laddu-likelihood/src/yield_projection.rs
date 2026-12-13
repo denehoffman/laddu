@@ -191,7 +191,7 @@ pub struct YieldProjection {
     has_absolute_rate: bool,
     components: HashMap<String, ComponentYieldProjection>,
     source_id: Option<u64>,
-    has_replica_datasets: bool,
+    order: crate::measurement::DrawOrder,
     selected_draws: Vec<Vec<f64>>,
     accepted_draws: Vec<Vec<f64>>,
     generated_draws: Vec<Vec<f64>>,
@@ -214,6 +214,7 @@ pub struct ComponentYieldProjection {
     accepted_draws: Vec<Vec<f64>>,
     generated_draws: Vec<Vec<f64>>,
     source_id: Option<u64>,
+    order: crate::measurement::DrawOrder,
 }
 
 impl ComponentYieldProjection {
@@ -234,6 +235,7 @@ impl ComponentYieldProjection {
             self.accepted_fill_variance.clone(),
         )
         .with_variance_source(ErrorComponent::AcceptedMcFill, self.accepted_source_id)
+        .with_draw_order(&self.order)
     }
     /// Generated-space fitted yield with paired draws.
     pub fn generated_estimate(&self) -> BinnedEstimate {
@@ -249,6 +251,7 @@ impl ComponentYieldProjection {
             self.generated_fill_variance.clone(),
         )
         .with_variance_source(ErrorComponent::GeneratedMcFill, self.generated_source_id)
+        .with_draw_order(&self.order)
     }
     /// Canonical sorted tags defining this coherent model selection.
     pub fn tags(&self) -> &[String] {
@@ -306,6 +309,7 @@ impl YieldProjection {
     pub(crate) fn scalar_estimates(
         &self,
         source_id: Option<u64>,
+        weighting: u64,
         selected_values: &[f64],
         selected_variance: f64,
         accepted_values: &[f64],
@@ -313,8 +317,8 @@ impl YieldProjection {
         let estimate =
             |central, draws, component, variance, identity| -> LikelihoodResult<crate::Estimate> {
                 Ok(crate::Estimate::with_source_id(central, draws, source_id)?
-                    .with_fill_variance(component, variance, identity)
-                    .with_paired_bootstrap(self.has_replica_datasets))
+                    .with_fill_variance(component, variance, identity, weighting)
+                    .with_draw_order(&self.order))
             };
         Ok((
             estimate(
@@ -358,7 +362,7 @@ impl YieldProjection {
             self.selected_fill_variance.clone(),
         )
         .with_variance_source(ErrorComponent::DataFill, self.data_source_id)
-        .with_paired_bootstrap(self.has_replica_datasets)
+        .with_draw_order(&self.order)
     }
     /// Accepted-space fitted yield with paired draws.
     pub fn accepted_estimate(&self) -> BinnedEstimate {
@@ -374,7 +378,7 @@ impl YieldProjection {
             self.accepted_fill_variance.clone(),
         )
         .with_variance_source(ErrorComponent::AcceptedMcFill, self.accepted_source_id)
-        .with_paired_bootstrap(self.has_replica_datasets)
+        .with_draw_order(&self.order)
     }
     /// Generated-space fitted yield with paired draws.
     pub fn generated_estimate(&self) -> BinnedEstimate {
@@ -390,7 +394,7 @@ impl YieldProjection {
             self.generated_fill_variance.clone(),
         )
         .with_variance_source(ErrorComponent::GeneratedMcFill, self.generated_source_id)
-        .with_paired_bootstrap(self.has_replica_datasets)
+        .with_draw_order(&self.order)
     }
     /// Ensemble source shared by every draw constituent, if present.
     pub fn source_id(&self) -> Option<u64> {
@@ -398,7 +402,7 @@ impl YieldProjection {
     }
     /// Whether each parameter draw has a matching resampled likelihood dataset.
     pub fn has_replica_datasets(&self) -> bool {
-        self.has_replica_datasets
+        self.order.paired_bootstrap
     }
     /// Selected-data values in paired ensemble draw order.
     pub fn selected_draws(&self) -> &[Vec<f64>] {
@@ -659,6 +663,7 @@ impl Yield {
         let (_, accepted) = self.likelihood().intensity_datasets(self.term_name())?;
         let generated = self.generated_mc();
         let ensemble = self.ensemble();
+        let order = crate::measurement::DrawOrder::from_ensemble(ensemble);
         let shared_mc = !execution.is_distributed()
             && ensemble.is_none_or(|ensemble| {
                 ensemble.replicas().iter().all(|replica| {
@@ -1019,6 +1024,7 @@ impl Yield {
                                     .map(|values| absolute_rate_bins(values, absolute))
                                     .collect(),
                                 source_id,
+                                order: order.clone(),
                             },
                         )
                     })
@@ -1048,8 +1054,7 @@ impl Yield {
                     has_absolute_rate: absolute,
                     components,
                     source_id,
-                    has_replica_datasets: source_id.is_some()
-                        && ensemble.is_some_and(|ensemble| !ensemble.replicas().is_empty()),
+                    order: order.clone(),
                     selected_draws: selected_draws[index]
                         .iter()
                         .map(|values| finite_observed_bins(values))
@@ -1093,7 +1098,6 @@ impl Yield {
                         draw.generated[0] = context.generated_fitted_yield()?.value();
                     }
                     result.source_id = Some(ensemble.source_id());
-                    result.has_replica_datasets = !ensemble.replicas().is_empty();
                     result.selected_draws.push(draw.selected);
                     result.accepted_draws.push(draw.accepted);
                     result.generated_draws.push(draw.generated);
@@ -1816,7 +1820,7 @@ mod tests {
                 for (name, expected) in reference.iter() {
                     let result = actual.get(name).unwrap();
                     assert_eq!(result.source_id, Some(ensemble.source_id()));
-                    assert!(result.has_replica_datasets);
+                    assert!(result.has_replica_datasets());
                     for (got, want) in result.selected_draws()[draw]
                         .iter()
                         .zip(expected.selected())

@@ -1,6 +1,9 @@
 //! Immutable scalar yield evaluation and rate-closure diagnostics.
 
-use std::sync::Arc;
+use std::{
+    hash::{DefaultHasher, Hasher},
+    sync::Arc,
+};
 
 use laddu_data::data::Dataset;
 
@@ -8,6 +11,16 @@ use crate::{
     Ensemble, ErrorComponent, Estimate, IntensityIntegrals, Likelihood, LikelihoodError,
     LikelihoodResult,
 };
+
+// Used only for comparing contributions within this process.
+fn mc_weighting(model: u64, parameters: &[f64]) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    hasher.write_u64(model);
+    for value in parameters {
+        hasher.write_u64(value.to_bits());
+    }
+    hasher.finish()
+}
 
 fn fitted_fill_variance(
     integrals: &IntensityIntegrals,
@@ -237,30 +250,32 @@ impl Yield {
             }
         }
         let source_id = ensemble.as_ref().map(Ensemble::source_id);
-        let paired_bootstrap = ensemble
-            .as_ref()
-            .is_some_and(|value| !value.replicas().is_empty());
+        let order = crate::measurement::DrawOrder::from_ensemble(ensemble.as_ref());
+        let weighting = mc_weighting(likelihood.intensity_model_digest(&term_name)?, &parameters);
         let selected = Estimate::with_source_id(selected, selected_draws, source_id)?
             .with_fill_variance(
                 ErrorComponent::DataFill,
                 selected_variance,
                 observed_data.identity(),
+                weighting,
             )
-            .with_paired_bootstrap(paired_bootstrap);
+            .with_draw_order(&order);
         let accepted_integral = Estimate::with_source_id(accepted, accepted_draws, source_id)?
             .with_fill_variance(
                 ErrorComponent::AcceptedMcFill,
                 accepted_variance,
                 accepted_mc.identity(),
+                weighting,
             )
-            .with_paired_bootstrap(paired_bootstrap);
+            .with_draw_order(&order);
         let generated_integral = Estimate::with_source_id(generated, generated_draws, source_id)?
             .with_fill_variance(
                 ErrorComponent::GeneratedMcFill,
                 generated_variance,
                 generated_mc.identity(),
+                weighting,
             )
-            .with_paired_bootstrap(paired_bootstrap);
+            .with_draw_order(&order);
         let scalars = YieldScalars {
             selected,
             rate: if has_absolute_rate {
@@ -371,8 +386,15 @@ impl Yield {
         for values in total.generated_draws() {
             positive_generated(values[0], has_generated_support)?;
         }
+        let weighting = mc_weighting(
+            context
+                .likelihood
+                .intensity_model_digest(&context.term_name)?,
+            &context.parameters,
+        );
         let (selected, accepted, generated) = total.scalar_estimates(
             source_id,
+            weighting,
             &selected_values,
             selected_variance,
             &accepted_values,

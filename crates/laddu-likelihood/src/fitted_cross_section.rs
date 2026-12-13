@@ -370,11 +370,7 @@ impl CrossSection {
                 ))
             })
             .collect::<LikelihoodResult<Vec<_>>>()?;
-        let factor_source_id = (factor_covariance.is_some()
-            || members
-                .iter()
-                .any(|(_, factor)| factor.standard_error().is_some()))
-        .then(next_uncertainty_source_id);
+        let factor_source_id = factor_covariance.is_some().then(next_uncertainty_source_id);
         let total = pool_fitted_scalar(&sources, factor_covariance.as_deref(), factor_source_id)?;
         let total_effective_exposure = sources
             .iter()
