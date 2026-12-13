@@ -45,25 +45,18 @@ line_b = ld.relativistic_breit_wigner(
 )
 ```
 
-Each channel gets its own complex production coupling:
+Each channel has a single amplitude and its own normalized likelihood. A
+constant phase drops out of the intensity. A nonzero constant magnitude
+cancels between the intensity and its normalization. Fix both couplings so
+the fit varies only the shared pole mass and width.
 
 ```python
 coupling_a = ld.cparameter("channel_a", fixed=1.0 + 0.0j)
-coupling_b = ld.cparameter(
-    "channel_b",
-    coordinates="polar",
-    initial=(0.5, 0.0),
-    bounds=((0.0, None), (-3.141592653589793, 3.141592653589793)),
-    periodic=(False, True),
-)
+coupling_b = ld.cparameter("channel_b", fixed=1.0 + 0.0j)
 
 model_a = ld.Model((coupling_a * line_a).norm_sqr())
 model_b = ld.Model((coupling_b * line_b).norm_sqr())
 ```
-
-The fixed channel-A coupling defines the overall magnitude and phase
-convention. `pole_mass` and `pole_width` are shared by name; channel couplings
-are independent.
 
 ## Compose and fit the channel likelihoods
 
@@ -81,9 +74,10 @@ fit = joint.fit(
 )
 ```
 
-Use `ExtendedNLL` when relative or absolute channel yields carry information;
-then normalize each accepted-MC sample to its represented exposure as described
-in {doc}`likelihoods` and {doc}`simultaneous-fits`.
+With known exposure, `ExtendedNLL` can constrain the magnitude of a coupling.
+Normalize each accepted-MC sample to its represented exposure as described in
+{doc}`likelihoods` and {doc}`simultaneous-fits`. Measuring a relative phase
+requires interference with another amplitude in the same channel.
 
 Diagnose the coupling by fitting channels separately and jointly, releasing
 shared parameters one at a time, and injecting incompatible pole values in
