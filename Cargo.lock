@@ -1210,6 +1210,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
+name = "fpmath"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9257efc836b1fe3f741279666a5cb3f07de0df811999630ad1734849f18240d7"
+
+[[package]]
 name = "futures-core"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1235,9 +1241,9 @@ dependencies = [
 
 [[package]]
 name = "ganesh"
-version = "0.32.0"
+version = "0.32.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b78031c92156e76308bfafe6b5c688abe16cdfba8627647ddbacbc9d50fef7ea"
+checksum = "bdad809ad2e3980f6875ee6c0bc58772a4774dbef502111690516c52d6bb0307"
 dependencies = [
  "ciborium",
  "ctrlc",
@@ -1836,7 +1842,6 @@ dependencies = [
  "laddu-compile",
  "laddu-expr",
  "laddu-runtime",
- "libm",
  "maryada",
  "nalgebra",
  "num",
@@ -2121,10 +2126,11 @@ dependencies = [
 
 [[package]]
 name = "maryada"
-version = "0.3.0"
+version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "58c218ac20da44bfe04772c94587bfbe103923b08475301a734acb3199a51fb2"
+checksum = "9bdcf730e8868b5882b7bb535777914d65801159239f02fd282ca0a20a07474e"
 dependencies = [
+ "fpmath",
  "libm",
  "nalgebra",
  "num-complex",

@@ -30,7 +30,7 @@ errorfunctions = "0.2.0"
 factorial = "0.4.0"
 fastrand = "2.5.0"
 fastrand-contrib = "0.1.0"
-ganesh = { version = "0.32.0", features = ["certified", "parallel"] }
+ganesh = { version = "0.32.1", features = ["certified", "parallel"] }
 good_lp = { version = "1.15.3", default-features = false, features = ["microlp"] }
 indexmap = { version = "2.14.2", features = ["serde"] }
 lazy_static = "1.5.0"
@@ -51,8 +51,7 @@ laddu-memory = { version = "0.33.0", path = "crates/laddu-memory" } # x-release-
 laddu-physics = { version = "0.33.0", path = "crates/laddu-physics" } # x-release-please-version
 laddu-runtime = { version = "0.33.0", path = "crates/laddu-runtime" } # x-release-please-version
 laddu-wgpu = { version = "0.33.0", path = "crates/laddu-wgpu" } # x-release-please-version
-libm = "=0.2.16"
-maryada = "0.3.0"
+maryada = "0.3.1"
 mpi = { version = "0.8.2", features = ["complex"] }
 mpi_test = "0.1.1"
 nalgebra = { version = "0.35.0", features = ["serde-serialize"] }
