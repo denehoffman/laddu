@@ -365,7 +365,7 @@ mod test {
     use laddu_expr::{parameters::Parameter, vector};
     use laddu_runtime::{
         CpuBackend,
-        interval::{EnclosureOps, Interval, IntervalModel, IntervalOps},
+        interval::{Interval, IntervalModel, IntervalOps},
     };
     use num::complex::Complex64;
 

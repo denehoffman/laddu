@@ -20,7 +20,6 @@ laddu-expr.workspace = true
 serde.workspace = true
 nalgebra.workspace = true
 thiserror.workspace = true
-libm.workspace = true
 maryada.workspace = true
 num.workspace = true
 schemars.workspace = true

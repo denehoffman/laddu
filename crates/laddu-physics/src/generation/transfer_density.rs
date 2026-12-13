@@ -1,7 +1,7 @@
 //! Numerical transfer densities shared by scattering proposals and their proofs.
 use std::ops::{Div, Mul};
 
-use maryada::{EnclosureOps, Interval, IntervalOps};
+use maryada::{EnclosureOps, Interval, IntervalOps, point};
 
 use super::{LadduPhysicsError, LadduPhysicsResult, TComponent, TDistribution};
 
@@ -14,60 +14,34 @@ pub(super) trait DensityNumber:
     fn logarithm(self) -> Self;
 }
 
-// TODO: Use maryada's scalar exp, expm1, and log with enclosures of their rounded
-// results when available. This replaces the direct libm calls and endpoint padding.
-// See docs/point-function-enclosures.md in maryada.
 impl DensityNumber for f64 {
     fn exponential(self) -> Self {
-        libm::exp(self)
+        point::exp(self)
     }
     fn exponential_minus_one(self) -> Self {
-        libm::expm1(self)
+        point::expm1(self)
     }
     fn log_normalization_ratio(self) -> Self {
         self.logarithm()
     }
     fn logarithm(self) -> Self {
-        libm::log(self)
+        point::log(self)
     }
-}
-
-// The portable fdlibm exp, expm1 and log used above have error below one ulp.
-// Allow two representable steps on each side to cover a change of spacing at
-// a power of two. Arithmetic between these operations is outward rounded.
-// See e_exp.c, s_expm1.c and e_log.c in https://netlib.org/fdlibm/.
-fn include_point_rounding(value: Interval) -> Interval {
-    if value.is_empty() {
-        return value;
-    }
-    Interval::new(
-        value.inf().next_down().next_down(),
-        value.sup().next_up().next_up(),
-    )
 }
 
 impl DensityNumber for Interval {
     fn exponential(self) -> Self {
-        include_point_rounding(self.exp()).max(Interval::ZERO)
+        self.exp()
     }
     fn exponential_minus_one(self) -> Self {
-        let result = include_point_rounding(maryada::expm1(self));
-        // The numerical expm1 preserves the sign, including underflow to
-        // signed zero. Retain that fact when the width bound reaches zero.
-        if self.inf() >= 0.0 {
-            result.max(Interval::ZERO)
-        } else if self.sup() <= 0.0 {
-            result.min(Interval::ZERO)
-        } else {
-            result
-        }
+        maryada::expm1(self)
     }
     fn log_normalization_ratio(self) -> Self {
         // Clipping gives b >= a. The rounded ratio b/a is at least one.
         self.logarithm().max(Interval::ZERO)
     }
     fn logarithm(self) -> Self {
-        include_point_rounding(self.log())
+        self.log()
     }
 }
 
