@@ -265,8 +265,8 @@ configuration.
 ## Event values and parameters
 
 ```python
-mass = generation_channel.mass("X")
 s = generation_channel.s("X")
+mass = s.sqrt()
 
 mass_0 = ld.parameter(
     "mass_0", initial=1.50, bounds=(1.35, 1.65), unit="GeV"
@@ -278,6 +278,11 @@ width_0 = ld.parameter(
 
 Event expressions vary by row. Parameters vary during fitting. Constants are
 lifted into expressions automatically.
+
+For a timelike state, use `s.sqrt()` to obtain a real mass for binning,
+histograms, and `dataset.evaluate(..., real=True)`. The general
+`generation_channel.mass("X")` uses the principal complex square root so it
+can also represent spacelike four-momenta.
 
 ## Vectors, frames, and angular functions
 

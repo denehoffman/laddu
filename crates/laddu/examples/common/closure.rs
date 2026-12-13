@@ -136,7 +136,7 @@ pub fn run_closure(
     }
 
     let channel = ksks_channel()?;
-    let mass = channel.mass("X")?;
+    let mass = channel.s("X")?.sqrt();
     let model = CompiledModel::from_expr(&ksks_intensity(&channel)?)?;
     let evaluator = ModelEvaluator::prepare(&model, truth_parameters(&model)?, &execution)?;
     let generator = ChannelGenerator::new(channel)?;

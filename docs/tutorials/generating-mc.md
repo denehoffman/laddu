@@ -183,7 +183,7 @@ budgets are execution details deferred to {doc}`execution`.
 Evaluate the invariants that will enter the model and check their support:
 
 ```python
-mass_x = generation_channel.mass("X")
+mass_x = generation_channel.s("X").sqrt()
 
 mass_values = generated_mc.evaluate(mass_x, real=True)
 ```

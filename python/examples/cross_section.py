@@ -358,7 +358,7 @@ def main() -> None:  # noqa: PLR0915
     )
 
     channel = build_channel()
-    mass = channel.mass('X')
+    mass = channel.s('X').sqrt()
     model = build_model(channel)
     generator = ld.Generator(channel)
     truth = {'f2 magnitude': F2_MAGNITUDE_TRUTH, 'f2 phase': F2_PHASE_TRUTH}
