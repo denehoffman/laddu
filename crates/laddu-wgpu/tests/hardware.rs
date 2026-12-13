@@ -327,7 +327,8 @@ fn gpu_refresh_packing_error_leaves_prepared_batch_unchanged() {
     .unwrap();
     let incoming = EventBatch::from_events(
         Arc::new(Schema::new(std::iter::empty::<&str>(), ["y"], false).unwrap()),
-        (0..130).map(|index| OwnedEvent::weighted(vec![], vec![1.0 + index as f64 * 0.01], 1.0)),
+        (0..original.len())
+            .map(|index| OwnedEvent::weighted(vec![], vec![1.0 + index as f64 * 0.01], 1.0)),
     )
     .unwrap();
     let context = WgpuBackend::default()
