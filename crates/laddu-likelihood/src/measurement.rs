@@ -1,9 +1,10 @@
 //! Estimates, physical units, and uncertainty propagation for fitted rates.
 
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::BTreeMap,
+    hash::{BuildHasher, RandomState},
     sync::{
-        Arc,
+        Arc, LazyLock,
         atomic::{AtomicU64, Ordering},
     },
 };
@@ -14,6 +15,9 @@ use laddu_runtime::BinningAxis;
 
 use crate::{Likelihood, LikelihoodError, LikelihoodResult, YieldHistogramView};
 
+// Saved ensembles can meet in another process. Randomize the counter origin
+// per process, including in children that inherit this state through fork.
+static SOURCE_ORIGIN: LazyLock<RandomState> = LazyLock::new(RandomState::new);
 static NEXT_SOURCE_ID: AtomicU64 = AtomicU64::new(1);
 const GENERATED_SOURCE_NAMESPACE: u64 = 1 << 63;
 
@@ -29,7 +33,8 @@ pub fn next_uncertainty_source_id() -> u64 {
         sequence < GENERATED_SOURCE_NAMESPACE,
         "uncertainty source IDs exhausted"
     );
-    GENERATED_SOURCE_NAMESPACE | sequence
+    let origin = SOURCE_ORIGIN.hash_one(std::process::id());
+    GENERATED_SOURCE_NAMESPACE | origin.wrapping_add(sequence)
 }
 
 fn invalid(message: impl Into<String>) -> LikelihoodError {
@@ -372,20 +377,70 @@ impl Ensemble {
     }
 }
 
+/// Dense, zero-based draws need no extra storage. Nonconsecutive successful
+/// replica IDs stay attached even after projection and arithmetic.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct DrawOrder {
+    sparse_ids: Option<Arc<[u64]>>,
+    pub(crate) paired_bootstrap: bool,
+}
+
+impl DrawOrder {
+    pub(crate) fn from_ensemble(ensemble: Option<&Ensemble>) -> Self {
+        let Some(ensemble) = ensemble else {
+            return Self::default();
+        };
+        let ids = ensemble.draw_ids();
+        Self {
+            sparse_ids: ids
+                .iter()
+                .copied()
+                .ne(0..ids.len() as u64)
+                .then(|| Arc::from(ids)),
+            paired_bootstrap: !ensemble.replicas().is_empty(),
+        }
+    }
+}
+
+fn paired_draws<'a>(
+    inputs: impl IntoIterator<Item = (usize, Option<u64>, &'a DrawOrder)>,
+) -> LikelihoodResult<(usize, Option<u64>, DrawOrder)> {
+    let mut inputs = inputs.into_iter().filter(|(count, _, _)| *count != 0);
+    let Some((count, source, order)) = inputs.next() else {
+        return Ok((0, None, DrawOrder::default()));
+    };
+    let mut result = order.clone();
+    for (other_count, other_source, other_order) in inputs {
+        if count != other_count {
+            return Err(invalid("estimate draw counts do not match"));
+        }
+        if source.is_none() || source != other_source {
+            return Err(invalid("estimate draw sources do not match"));
+        }
+        if order.sparse_ids != other_order.sparse_ids {
+            return Err(invalid("estimate draw identifiers do not match"));
+        }
+        result.paired_bootstrap |= other_order.paired_bootstrap;
+    }
+    Ok((count, source, result))
+}
+
 /// A central scalar estimate with optional uncertainty draws.
 ///
 /// Use `checked_add`, `checked_sub`, `checked_mul`, and `checked_div` when
-/// combining independent results. Arithmetic operators panic on mismatched
-/// nonempty draw counts; checked methods return a recoverable error.
+/// combining estimates. Draws must share a source and ordered identifiers.
+/// Arithmetic operators panic on mismatches. Checked methods return an error.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Estimate {
     central: f64,
     draws: Vec<f64>,
     source_id: Option<u64>,
-    standard_error: Option<f64>,
-    variance_components: BTreeMap<ErrorComponent, f64>,
-    variance_source_ids: BTreeMap<ErrorComponent, u64>,
-    paired_bootstrap: bool,
+    // Signed one-sigma changes, summed by common source before taking a norm.
+    responses: BTreeMap<u64, f64>,
+    // (component, source, MC weighting). A shared dataset alone does not
+    // establish the covariance of two differently weighted integrals.
+    components: BTreeMap<(ErrorComponent, u64, u64), f64>,
+    order: DrawOrder,
 }
 
 /// A scalar marginal error and its complete selection diagnostics.
@@ -422,7 +477,7 @@ impl ScalarErrorView {
 }
 
 impl Estimate {
-    /// Add with explicit draw-count validation.
+    /// Add with explicit draw-pairing validation.
     ///
     /// # Errors
     /// Returns an error for mismatched draws or a nonfinite result.
@@ -430,7 +485,7 @@ impl Estimate {
         self.checked_binary(other, |a, b| a + b, |_, _| (1.0, 1.0))
     }
 
-    /// Subtract with explicit draw-count validation.
+    /// Subtract with explicit draw-pairing validation.
     ///
     /// # Errors
     /// Returns an error for mismatched draws or a nonfinite result.
@@ -438,7 +493,7 @@ impl Estimate {
         self.checked_binary(other, |a, b| a - b, |_, _| (1.0, -1.0))
     }
 
-    /// Multiply with explicit draw-count validation.
+    /// Multiply with explicit draw-pairing validation.
     ///
     /// # Errors
     /// Returns an error for mismatched draws or a nonfinite result.
@@ -446,12 +501,12 @@ impl Estimate {
         self.checked_binary(other, |a, b| a * b, |a, b| (b, a))
     }
 
-    /// Divide with explicit draw-count validation.
+    /// Divide with explicit draw-pairing validation.
     ///
     /// # Errors
     /// Returns an error for mismatched draws or a nonfinite result.
     pub fn checked_div(&self, other: &Self) -> LikelihoodResult<Self> {
-        self.checked_binary(other, |a, b| a / b, |a, b| (1.0 / b, -a / b.powi(2)))
+        self.checked_binary(other, |a, b| a / b, |a, b| (1.0 / b, -(a / b) / b))
     }
 
     fn checked_binary(
@@ -460,17 +515,12 @@ impl Estimate {
         op: impl Fn(f64, f64) -> f64,
         derivatives: impl Fn(f64, f64) -> (f64, f64),
     ) -> LikelihoodResult<Self> {
-        if !self.draws.is_empty()
-            && !other.draws.is_empty()
-            && self.draws.len() != other.draws.len()
-        {
-            return Err(invalid("estimate draw counts do not match"));
-        }
-        let result = self.binary(other, op, derivatives);
+        let result = self.try_binary(other, op, derivatives)?;
         if !result.central.is_finite()
             || result.draws.iter().any(|value| !value.is_finite())
+            || result.components.values().any(|change| !change.is_finite())
             || result
-                .standard_error
+                .standard_error()
                 .is_some_and(|value| !value.is_finite())
         {
             return Err(invalid("estimate arithmetic produced a nonfinite value"));
@@ -506,15 +556,7 @@ impl Estimate {
         if !central.is_finite() || draws.iter().any(|value| !value.is_finite()) {
             return Err(invalid("estimate central value and draws must be finite"));
         }
-        Ok(Self {
-            central,
-            draws,
-            source_id,
-            standard_error: None,
-            variance_components: BTreeMap::new(),
-            variance_source_ids: BTreeMap::new(),
-            paired_bootstrap: false,
-        })
+        Ok(Self::from_evaluation(central, draws, source_id))
     }
 
     fn from_evaluation(central: f64, draws: Vec<f64>, source_id: Option<u64>) -> Self {
@@ -522,10 +564,9 @@ impl Estimate {
             central,
             draws,
             source_id,
-            standard_error: None,
-            variance_components: BTreeMap::new(),
-            variance_source_ids: BTreeMap::new(),
-            paired_bootstrap: false,
+            responses: BTreeMap::new(),
+            components: BTreeMap::new(),
+            order: DrawOrder::default(),
         }
     }
 
@@ -539,16 +580,16 @@ impl Estimate {
                 "standard error must be finite and nonnegative and cannot accompany draws",
             ));
         }
-        self.standard_error = Some(error);
-        if self.source_id.is_none() {
-            self.source_id = Some(next_uncertainty_source_id());
-        }
+        let id = *self
+            .source_id
+            .get_or_insert_with(next_uncertainty_source_id);
+        self.responses = BTreeMap::from([(id, error)]);
         Ok(self)
     }
 
     /// Known standard uncertainty, when supplied directly.
     pub fn standard_error(&self) -> Option<f64> {
-        self.standard_error
+        (!self.responses.is_empty()).then(|| self.responses.values().copied().fold(0.0, f64::hypot))
     }
 
     pub(crate) fn with_fill_variance(
@@ -556,15 +597,31 @@ impl Estimate {
         component: ErrorComponent,
         variance: f64,
         source_id: u64,
+        weighting: u64,
     ) -> Self {
-        self.variance_components.insert(component, variance);
-        self.variance_source_ids.insert(component, source_id);
+        let weighting = if component == ErrorComponent::DataFill {
+            0
+        } else {
+            weighting
+        };
+        self.components
+            .insert((component, source_id, weighting), variance.sqrt());
         self
     }
 
-    pub(crate) fn with_paired_bootstrap(mut self, paired: bool) -> Self {
-        self.paired_bootstrap = paired;
+    fn add_components(&mut self, other: &Self, derivative: f64) {
+        for (&key, response) in &other.components {
+            *self.components.entry(key).or_default() += derivative * response;
+        }
+    }
+
+    pub(crate) fn with_draw_order(mut self, order: &DrawOrder) -> Self {
+        self.order = order.clone();
         self
+    }
+
+    fn pairing(&self) -> (usize, Option<u64>, &DrawOrder) {
+        (self.draws.len(), self.source_id, &self.order)
     }
 
     pub(crate) fn divided_by_luminosity(&self, luminosity: &Luminosity) -> Self {
@@ -574,18 +631,19 @@ impl Estimate {
         for draw in &mut converted.draws {
             *draw *= scale;
         }
-        if let Some(error) = &mut converted.standard_error {
-            *error *= scale;
+        for response in converted.responses.values_mut() {
+            *response *= scale;
         }
-        for variance in converted.variance_components.values_mut() {
-            *variance *= scale * scale;
+        for response in converted.components.values_mut() {
+            *response *= scale;
         }
         if let (Some(relative), Some(source_id)) =
             (luminosity.relative_uncertainty(), luminosity.source_id())
         {
-            let variance = (converted.central * relative).powi(2);
-            converted =
-                converted.with_fill_variance(ErrorComponent::Luminosity, variance, source_id);
+            converted.components.insert(
+                (ErrorComponent::Luminosity, source_id, 0),
+                -converted.central * relative,
+            );
         }
         converted
     }
@@ -596,7 +654,7 @@ impl Estimate {
     /// Returns an error when selected fill statistics duplicate paired bootstrap variation.
     pub fn error_with_budget(&self, budget: ErrorBudget) -> LikelihoodResult<ScalarErrorView> {
         if budget.ensemble
-            && self.paired_bootstrap
+            && self.order.paired_bootstrap
             && (budget.data_fill || budget.accepted_mc_fill || budget.generated_mc_fill)
         {
             return Err(invalid(
@@ -612,28 +670,40 @@ impl Estimate {
                 if self.draws.len() < 2 {
                     omitted.push((component, "fewer_than_two_draws"));
                 } else {
-                    variance += self.std()?.powi(2);
+                    variance += self.draw_std()?.powi(2);
                     included.push(component);
                     if let Some(source_id) = self.source_id {
                         sources.push((component, source_id));
                     }
                 }
-            } else if component == ErrorComponent::BranchingExposure
-                && self.standard_error.is_some()
-            {
-                variance += self.standard_error.unwrap_or(0.0).powi(2);
-                included.push(component);
-                if let Some(source_id) = self.source_id {
-                    sources.push((component, source_id));
+                continue;
+            }
+            let mut responses = BTreeMap::<u64, f64>::new();
+            let mut unknown_covariance = false;
+            for (&(kind, source, _), &response) in &self.components {
+                if kind != component {
+                    continue;
                 }
-            } else if let Some(value) = self.variance_components.get(&component) {
-                variance += value;
-                included.push(component);
-                if let Some(source_id) = self.variance_source_ids.get(&component) {
-                    sources.push((component, *source_id));
+                let previous = responses.entry(source).or_default();
+                if *previous != 0.0 && response != 0.0 {
+                    unknown_covariance = true;
                 }
-            } else {
+                *previous += response;
+            }
+            if component == ErrorComponent::BranchingExposure {
+                for (&source, response) in &self.responses {
+                    *responses.entry(source).or_default() += response;
+                }
+            }
+            if unknown_covariance {
+                omitted.push((component, "covariance_unavailable"));
+                variance = f64::NAN;
+            } else if responses.is_empty() {
                 omitted.push((component, "unavailable"));
+            } else {
+                variance += responses.values().map(|r| r * r).sum::<f64>();
+                included.push(component);
+                sources.extend(responses.keys().map(|&id| (component, id)));
             }
         }
         let error = if variance.is_finite() && variance >= 0.0 {
@@ -681,9 +751,13 @@ impl Estimate {
     /// # Errors
     /// Returns an error when no known error and fewer than two draws are available.
     pub fn std(&self) -> LikelihoodResult<f64> {
-        if let Some(error) = self.standard_error {
+        if let Some(error) = self.standard_error() {
             return Ok(error);
         }
+        self.draw_std()
+    }
+
+    fn draw_std(&self) -> LikelihoodResult<f64> {
         if self.draws.len() < 2 {
             return Err(invalid("estimate needs at least two uncertainty draws"));
         }
@@ -743,63 +817,41 @@ impl Estimate {
         op: impl Fn(f64, f64) -> f64,
         derivatives: impl Fn(f64, f64) -> (f64, f64),
     ) -> Self {
-        assert!(
-            self.draws.is_empty()
-                || other.draws.is_empty()
-                || self.draws.len() == other.draws.len(),
-            "estimate draw counts do not match; use checked arithmetic for a recoverable error"
-        );
-        let count = match (self.draws.len(), other.draws.len()) {
-            (0, 0) => 0,
-            (0, right) => right,
-            (left, 0) => left,
-            (left, right) => left.min(right),
-        };
+        self.try_binary(other, op, derivatives)
+            .expect("incompatible estimate draws, use checked arithmetic for a recoverable error")
+    }
+
+    fn try_binary(
+        &self,
+        other: &Self,
+        op: impl Fn(f64, f64) -> f64,
+        derivatives: impl Fn(f64, f64) -> (f64, f64),
+    ) -> LikelihoodResult<Self> {
+        let (count, source_id, order) = paired_draws([self.pairing(), other.pairing()])?;
         let draws = (0..count)
             .map(|index| {
                 let left = self.draws.get(index).copied().unwrap_or(self.central);
-                let right_index = if self.source_id.is_some() && self.source_id == other.source_id {
-                    index
-                } else {
-                    (index + 1) % other.draws.len().max(1)
-                };
-                let right = other
-                    .draws
-                    .get(right_index)
-                    .copied()
-                    .unwrap_or(other.central);
+                let right = other.draws.get(index).copied().unwrap_or(other.central);
                 op(left, right)
             })
             .collect();
-        let source_id = match (self.draws.is_empty(), other.draws.is_empty()) {
-            (false, true) => self.source_id,
-            (true, false) => other.source_id,
-            (false, false) if self.source_id.is_some() && self.source_id == other.source_id => {
-                self.source_id
-            }
-            (false, false) => Some(next_uncertainty_source_id()),
-            (true, true) => None,
-        };
         let mut result = Self::from_evaluation(op(self.central, other.central), draws, source_id);
-        let (left_derivative, right_derivative) = derivatives(self.central, other.central);
-        let left = left_derivative * self.standard_error.unwrap_or(0.0);
-        let right = right_derivative * other.standard_error.unwrap_or(0.0);
-        if self.standard_error.is_some() || other.standard_error.is_some() {
-            let same_source = self.source_id.is_some() && self.source_id == other.source_id;
-            result.standard_error = Some(if same_source {
-                (left + right).abs()
-            } else {
-                left.hypot(right)
-            });
-            if result.source_id.is_none() {
-                result.source_id = match (self.standard_error, other.standard_error) {
-                    (Some(_), None) => self.source_id,
-                    (None, Some(_)) => other.source_id,
-                    _ => Some(next_uncertainty_source_id()),
-                };
+        result.order = order;
+        let (da, db) = derivatives(self.central, other.central);
+        for (operand, derivative) in [(self, da), (other, db)] {
+            for (&source, response) in &operand.responses {
+                *result.responses.entry(source).or_default() += derivative * response;
             }
+            result.add_components(operand, derivative);
         }
-        result
+        if count == 0 {
+            result.source_id = match result.responses.len() {
+                0 => None,
+                1 => result.responses.keys().next().copied(),
+                _ => Some(next_uncertainty_source_id()),
+            };
+        }
+        Ok(result)
     }
 }
 
@@ -813,7 +865,7 @@ impl_op_ex!(*|left: &Estimate, right: &Estimate| -> Estimate {
     left.binary(right, |a, b| a * b, |a, b| (b, a))
 });
 impl_op_ex!(/ |left: &Estimate, right: &Estimate| -> Estimate {
-    left.binary(right, |a, b| a / b, |a, b| (1.0 / b, -a / b.powi(2)))
+    left.binary(right, |a, b| a / b, |a, b| (1.0 / b, -(a / b) / b))
 });
 
 impl_op_ex!(+ |left: &Estimate, right: &f64| -> Estimate {
@@ -841,7 +893,7 @@ impl_op_ex!(/ |left: &Estimate, right: &f64| -> Estimate {
     left.binary(
         &Estimate::from_evaluation(*right, Vec::new(), None),
         |a, b| a / b,
-        |a, b| (1.0 / b, -a / b.powi(2)),
+        |a, b| (1.0 / b, -(a / b) / b),
     )
 });
 
@@ -892,10 +944,11 @@ pub struct BinnedEstimate {
     source_ids: Vec<u64>,
     axes: Option<Vec<Vec<f64>>>,
     unit: BinnedEstimateUnit,
+    responses: BTreeMap<(ErrorComponent, u64), Vec<f64>>,
     variance_components: BTreeMap<ErrorComponent, Vec<f64>>,
     variance_source_ids: BTreeMap<ErrorComponent, u64>,
     omitted_components: BTreeMap<ErrorComponent, &'static str>,
-    paired_bootstrap: bool,
+    order: DrawOrder,
 }
 
 /// Independent sources that may contribute to a marginal error.
@@ -1101,7 +1154,7 @@ pub(crate) fn validate_factor_covariance(
     }
     if factors
         .iter()
-        .any(|factor| factor.standard_error.is_some() || !factor.draws.is_empty())
+        .any(|factor| factor.standard_error().is_some() || !factor.draws.is_empty())
     {
         return Err(invalid(
             "factor covariance cannot accompany factor errors or draws",
@@ -1141,31 +1194,52 @@ pub(crate) fn validate_factor_covariance(
     Ok(())
 }
 
-fn factor_variance(
-    derivatives: &[f64],
-    factors: &[&Estimate],
+fn factor_variance(derivatives: &[f64], matrix: &[Vec<f64>]) -> f64 {
+    derivatives
+        .iter()
+        .enumerate()
+        .map(|(i, di)| {
+            derivatives
+                .iter()
+                .enumerate()
+                .map(|(j, dj)| di * matrix[i][j] * dj)
+                .sum::<f64>()
+        })
+        .sum()
+}
+
+// Signed changes of the common exposure sum L_i B_i, shared by totals and bins.
+fn exposure_responses<T>(
+    members: &[(&T, &Luminosity, &Estimate)],
     covariance: Option<&[Vec<f64>]>,
-) -> f64 {
-    match covariance {
-        Some(matrix) => derivatives
-            .iter()
-            .enumerate()
-            .map(|(i, di)| {
-                derivatives
-                    .iter()
-                    .enumerate()
-                    .map(|(j, dj)| di * matrix[i][j] * dj)
-                    .sum::<f64>()
-            })
-            .sum(),
-        None => derivatives
-            .iter()
-            .zip(factors)
-            .map(|(derivative, factor)| {
-                derivative.powi(2) * factor.standard_error.unwrap_or(0.0).powi(2)
-            })
-            .sum(),
+    factor_source_id: Option<u64>,
+) -> BTreeMap<(ErrorComponent, u64), f64> {
+    let mut responses = BTreeMap::<(ErrorComponent, u64), f64>::new();
+    for (_, luminosity, factor) in members {
+        if let (Some(relative), Some(source)) =
+            (luminosity.relative_uncertainty(), luminosity.source_id())
+        {
+            *responses
+                .entry((ErrorComponent::Luminosity, source))
+                .or_default() += factor.central * luminosity.value() * relative;
+        }
+        for (&source, response) in &factor.responses {
+            *responses
+                .entry((ErrorComponent::BranchingExposure, source))
+                .or_default() += luminosity.value() * response;
+        }
     }
+    if let (Some(matrix), Some(source)) = (covariance, factor_source_id) {
+        let derivatives = members
+            .iter()
+            .map(|(_, l, _)| l.value())
+            .collect::<Vec<_>>();
+        responses.insert(
+            (ErrorComponent::BranchingExposure, source),
+            factor_variance(&derivatives, matrix).max(0.0).sqrt(),
+        );
+    }
+    responses
 }
 
 pub(crate) fn pool_fitted_scalar(
@@ -1188,18 +1262,11 @@ pub(crate) fn pool_fitted_scalar(
             "total effective exposure must be finite and positive",
         ));
     }
-    let draw_count = members
-        .iter()
-        .flat_map(|(generated, _, factor)| [generated.draws.len(), factor.draws.len()])
-        .max()
-        .unwrap_or(0);
-    if members.iter().any(|(generated, _, factor)| {
-        [generated.draws.len(), factor.draws.len()]
-            .into_iter()
-            .any(|count| count != 0 && count != draw_count)
-    }) {
-        return Err(invalid("combined member draw counts do not match"));
-    }
+    let (draw_count, source_id, order) = paired_draws(
+        members
+            .iter()
+            .flat_map(|(value, _, factor)| [value.pairing(), factor.pairing()]),
+    )?;
     let numerator = members
         .iter()
         .map(|(generated, _, _)| generated.central)
@@ -1231,62 +1298,15 @@ pub(crate) fn pool_fitted_scalar(
                 / draw_exposure)
         })
         .collect::<LikelihoodResult<Vec<_>>>()?;
-    let sources = members
-        .iter()
-        .flat_map(|(generated, _, factor)| [generated.source_id, factor.source_id])
-        .flatten()
-        .collect::<HashSet<_>>();
-    let source_id = match sources.len() {
-        0 => None,
-        1 => sources.iter().copied().next(),
-        _ => Some(next_uncertainty_source_id()),
-    };
     let mut result = Estimate::from_evaluation(central, draws, source_id);
-    result.paired_bootstrap = members
-        .iter()
-        .any(|(generated, _, _)| generated.paired_bootstrap);
-    for (generated, luminosity, factor) in members {
-        for (&component, &variance) in &generated.variance_components {
-            *result.variance_components.entry(component).or_default() +=
-                variance / exposure.powi(2);
-            if let Some(&source) = generated.variance_source_ids.get(&component) {
-                result
-                    .variance_source_ids
-                    .entry(component)
-                    .or_insert(source);
-            }
-        }
-        if let (Some(relative), Some(source)) =
-            (luminosity.relative_uncertainty(), luminosity.source_id())
-        {
-            let derivative = -numerator * factor.central / exposure.powi(2);
-            *result
-                .variance_components
-                .entry(ErrorComponent::Luminosity)
-                .or_default() += (derivative * luminosity.value() * relative).powi(2);
-            result
-                .variance_source_ids
-                .insert(ErrorComponent::Luminosity, source);
-        }
+    result.order = order;
+    for (generated, _, _) in members {
+        result.add_components(generated, 1.0 / exposure);
     }
-    let derivatives = members
-        .iter()
-        .map(|(_, luminosity, _)| -numerator * luminosity.value() / exposure.powi(2))
-        .collect::<Vec<_>>();
-    let variance = factor_variance(
-        &derivatives,
-        &members.iter().map(|(_, _, f)| *f).collect::<Vec<_>>(),
-        covariance,
-    );
-    if covariance.is_some() || members.iter().any(|(_, _, f)| f.standard_error.is_some()) {
+    for ((kind, source), change) in exposure_responses(members, covariance, factor_source_id) {
         result
-            .variance_components
-            .insert(ErrorComponent::BranchingExposure, variance.max(0.0));
-        if let Some(source_id) = factor_source_id {
-            result
-                .variance_source_ids
-                .insert(ErrorComponent::BranchingExposure, source_id);
-        }
+            .components
+            .insert((kind, source, 0), -central * change / exposure);
     }
     Ok(result)
 }
@@ -1322,18 +1342,11 @@ pub(crate) fn pool_fitted_binned(
             "total effective exposure must be finite and positive",
         ));
     }
-    let draw_count = members
-        .iter()
-        .flat_map(|(estimate, _, factor)| [estimate.draws.len(), factor.draws.len()])
-        .max()
-        .unwrap_or(0);
-    if members.iter().any(|(estimate, _, factor)| {
-        [estimate.draws.len(), factor.draws.len()]
-            .into_iter()
-            .any(|count| count != 0 && count != draw_count)
-    }) {
-        return Err(invalid("combined member draw counts do not match"));
-    }
+    let (draw_count, source_id, order) = paired_draws(
+        members
+            .iter()
+            .flat_map(|(value, _, factor)| [value.pairing(), factor.pairing()]),
+    )?;
     let mut result = (*first).clone();
     let numerators = (0..first.central.len())
         .map(|bin| {
@@ -1371,25 +1384,15 @@ pub(crate) fn pool_fitted_binned(
                 .collect::<Vec<_>>())
         })
         .collect::<LikelihoodResult<Vec<_>>>()?;
+    result.responses.clear();
     result.variance_components.clear();
     result.variance_source_ids.clear();
-    result.paired_bootstrap = members
-        .iter()
-        .any(|(estimate, _, _)| estimate.paired_bootstrap);
+    result.order = order;
     result.source_ids = members
         .iter()
         .flat_map(|(estimate, _, _)| estimate.source_ids.iter().copied())
         .collect();
-    let sources = members
-        .iter()
-        .flat_map(|(estimate, _, factor)| [estimate.source_id, factor.source_id])
-        .flatten()
-        .collect::<HashSet<_>>();
-    result.source_id = match sources.len() {
-        0 => None,
-        1 => sources.iter().copied().next(),
-        _ => Some(next_uncertainty_source_id()),
-    };
+    result.source_id = source_id;
     for (estimate, luminosity, _) in members {
         let coefficient = luminosity.value() / exposure;
         for (&component, variances) in &estimate.variance_components {
@@ -1408,26 +1411,16 @@ pub(crate) fn pool_fitted_binned(
             }
         }
     }
-    if covariance.is_some() || members.iter().any(|(_, _, f)| f.standard_error.is_some()) {
-        let factors = members.iter().map(|(_, _, f)| *f).collect::<Vec<_>>();
-        let variances = numerators
-            .iter()
-            .map(|numerator| {
-                let derivatives = members
-                    .iter()
-                    .map(|(_, luminosity, _)| -numerator * luminosity.value() / exposure.powi(2))
-                    .collect::<Vec<_>>();
-                factor_variance(&derivatives, &factors, covariance).max(0.0)
-            })
-            .collect();
-        result
-            .variance_components
-            .insert(ErrorComponent::BranchingExposure, variances);
-        if let Some(source_id) = factor_source_id {
+    // The numerator is a sum of unnormalized yields. Its luminosities cancel.
+    for ((kind, source), change) in exposure_responses(members, covariance, factor_source_id) {
+        result.responses.insert(
+            (kind, source),
             result
-                .variance_source_ids
-                .insert(ErrorComponent::BranchingExposure, source_id);
-        }
+                .central
+                .iter()
+                .map(|value| -value * change / exposure)
+                .collect(),
+        );
     }
     Ok(result)
 }
@@ -1447,10 +1440,11 @@ impl BinnedEstimate {
             source_ids: source_id.into_iter().collect(),
             axes: Some(axes),
             unit,
+            responses: BTreeMap::new(),
             variance_components: BTreeMap::new(),
             variance_source_ids: BTreeMap::new(),
             omitted_components: BTreeMap::new(),
-            paired_bootstrap: false,
+            order: DrawOrder::default(),
         }
     }
 
@@ -1468,9 +1462,13 @@ impl BinnedEstimate {
         self
     }
 
-    pub(crate) fn with_paired_bootstrap(mut self, paired: bool) -> Self {
-        self.paired_bootstrap = paired;
+    pub(crate) fn with_draw_order(mut self, order: &DrawOrder) -> Self {
+        self.order = order.clone();
         self
+    }
+
+    fn pairing(&self) -> (usize, Option<u64>, &DrawOrder) {
+        (self.draws.len(), self.source_id, &self.order)
     }
 
     pub(crate) fn divided_by_luminosity_and_measure(
@@ -1517,14 +1515,14 @@ impl BinnedEstimate {
         if let (Some(relative), Some(source_id)) =
             (luminosity.relative_uncertainty(), luminosity.source_id())
         {
-            let variances = result
+            let changes = result
                 .central
                 .iter()
-                .map(|value| (value * relative).powi(2))
+                .map(|value| -value * relative)
                 .collect();
-            result = result
-                .with_variance(ErrorComponent::Luminosity, variances)
-                .with_variance_source(ErrorComponent::Luminosity, source_id);
+            result
+                .responses
+                .insert((ErrorComponent::Luminosity, source_id), changes);
         }
         Ok(result)
     }
@@ -1608,7 +1606,7 @@ impl BinnedEstimate {
             other,
             unit,
             |left, right| left / right,
-            |left, right| (1.0 / right, -left / (right * right)),
+            |left, right| (1.0 / right, -(left / right) / right),
         )
     }
 
@@ -1629,34 +1627,26 @@ impl BinnedEstimate {
         if self.central.len() != other.central.len() || self.axes != other.axes {
             return Err(invalid("binned estimate geometry does not match"));
         }
-        if !self.draws.is_empty()
-            && !other.draws.is_empty()
-            && self.draws.len() != other.draws.len()
-        {
-            return Err(invalid("binned estimate draw counts do not match"));
-        }
-        let count = self.draws.len().max(other.draws.len());
+        let (count, source_id, order) = paired_draws([self.pairing(), other.pairing()])?;
         let draws = (0..count)
             .map(|index| {
                 let left = self.draws.get(index).unwrap_or(&self.central);
-                let right_index = if self.source_id.is_some() && self.source_id == other.source_id {
-                    index
-                } else {
-                    (index + 1) % other.draws.len().max(1)
-                };
-                let right = other.draws.get(right_index).unwrap_or(&other.central);
+                let right = other.draws.get(index).unwrap_or(&other.central);
                 left.iter().zip(right).map(|(&a, &b)| op(a, b)).collect()
             })
             .collect();
-        let source_id = match (self.draws.is_empty(), other.draws.is_empty()) {
-            (true, true) => None,
-            (false, true) => self.source_id,
-            (true, false) => other.source_id,
-            (false, false) if self.source_id.is_some() && self.source_id == other.source_id => {
-                self.source_id
+        let mut responses = BTreeMap::new();
+        for (operand, left) in [(self, true), (other, false)] {
+            for (&key, values) in &operand.responses {
+                let changes = responses
+                    .entry(key)
+                    .or_insert_with(|| vec![0.0; self.central.len()]);
+                for (bin, change) in changes.iter_mut().enumerate() {
+                    let (da, db) = derivatives(self.central[bin], other.central[bin]);
+                    *change += values[bin] * if left { da } else { db };
+                }
             }
-            (false, false) => Some(next_uncertainty_source_id()),
-        };
+        }
         let mut variance_components = BTreeMap::new();
         let mut variance_source_ids = BTreeMap::new();
         let mut omitted_components = self.omitted_components.clone();
@@ -1722,10 +1712,11 @@ impl BinnedEstimate {
             },
             axes: self.axes.clone(),
             unit,
+            responses,
             variance_components,
             variance_source_ids,
             omitted_components,
-            paired_bootstrap: self.paired_bootstrap || other.paired_bootstrap,
+            order,
         })
     }
 
@@ -1739,7 +1730,7 @@ impl BinnedEstimate {
         budget: ErrorBudget,
     ) -> LikelihoodResult<YieldHistogramView> {
         if budget.ensemble
-            && self.paired_bootstrap
+            && self.order.paired_bootstrap
             && (budget.data_fill || budget.accepted_mc_fill || budget.generated_mc_fill)
         {
             return Err(invalid(
@@ -1765,6 +1756,15 @@ impl BinnedEstimate {
                     }
                     included.push(component);
                 }
+            } else if self.responses.keys().any(|&(kind, _)| kind == component) {
+                for (&(kind, _), values) in &self.responses {
+                    if kind == component {
+                        for (total, change) in variance.iter_mut().zip(values) {
+                            *total += change * change;
+                        }
+                    }
+                }
+                included.push(component);
             } else if let Some(&reason) = self.omitted_components.get(&component) {
                 omitted.push((component, reason));
             } else if let Some(values) = self.variance_components.get(&component) {
@@ -1794,7 +1794,7 @@ impl BinnedEstimate {
                 }
             })
             .collect();
-        let sources = included
+        let mut sources = included
             .iter()
             .filter_map(|component| {
                 if *component == ErrorComponent::Ensemble {
@@ -1805,7 +1805,13 @@ impl BinnedEstimate {
                         .map(|id| (*component, *id))
                 }
             })
-            .collect();
+            .collect::<Vec<_>>();
+        sources.extend(
+            self.responses
+                .keys()
+                .filter(|(kind, _)| included.contains(kind))
+                .copied(),
+        );
         Ok(YieldHistogramView {
             axes,
             shape,
@@ -1878,5 +1884,72 @@ impl BinnedEstimate {
                     .collect()
             })
             .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn equal_draw_counts_do_not_imply_matching_replicas() {
+        let first = Ensemble::with_source_id(vec![], vec![vec![], vec![]], 7)
+            .unwrap()
+            .with_draw_ids(vec![0, 2])
+            .unwrap();
+        let other = first.clone().with_draw_ids(vec![1, 2]).unwrap();
+        let estimate = |ensemble: &Ensemble| {
+            Estimate::with_source_id(1.0, vec![1.0, 2.0], Some(ensemble.source_id()))
+                .unwrap()
+                .with_draw_order(&DrawOrder::from_ensemble(Some(ensemble)))
+        };
+        let left = estimate(&first);
+        let right = estimate(&other);
+        assert!(
+            left.checked_add(&right)
+                .unwrap_err()
+                .to_string()
+                .contains("identifiers")
+        );
+        assert_eq!(
+            (&left + 1.0).checked_sub(&left).unwrap().draws(),
+            &[1.0, 1.0]
+        );
+        let luminosity = Luminosity::new(1.0, AreaUnit::Nanobarn).unwrap();
+        assert!(pool_fitted_scalar(&[(&left, &luminosity, &right)], None, None).is_err());
+    }
+
+    #[test]
+    fn common_luminosity_cancels_in_ratios() {
+        let luminosity = Luminosity::new(2.0, AreaUnit::Nanobarn)
+            .unwrap()
+            .with_relative_uncertainty(0.1, 13)
+            .unwrap();
+        let rate = |value| {
+            Estimate::central(value)
+                .unwrap()
+                .divided_by_luminosity(&luminosity)
+        };
+        let budget = ErrorBudget {
+            luminosity: true,
+            ..ErrorBudget::default()
+        };
+        let ratio = rate(4.0).checked_div(&rate(8.0)).unwrap();
+        assert_eq!(ratio.error_with_budget(budget).unwrap().error(), 0.0);
+        let counts = BinnedEstimate::projected(
+            vec![4.0, 8.0],
+            vec![],
+            None,
+            vec![vec![0.0, 1.0, 2.0]],
+            BinnedEstimateUnit::Yield,
+        );
+        let bins = counts
+            .divided_by_luminosity_and_measure(&luminosity, &[1.0, 1.0])
+            .unwrap();
+        let ratio = bins.checked_div(&bins).unwrap();
+        assert_eq!(
+            ratio.histogram_with_budget(budget).unwrap().errors(),
+            &[0.0, 0.0]
+        );
     }
 }

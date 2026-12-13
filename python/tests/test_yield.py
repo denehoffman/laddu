@@ -135,6 +135,17 @@ class FittedCrossSectionTests(unittest.TestCase):
             factor_covariance=[[0.01, 0.005], [0.005, 0.04]],
         )
         self.assertAlmostEqual(covariance.total.central, 2.5)
+        normalization = {
+            'data_fill': False,
+            'accepted_mc_fill': False,
+            'generated_mc_fill': False,
+            'branching_exposure': True,
+        }
+        self.assertAlmostEqual(covariance.total.error(**normalization).error ** 2, 0.296875)
+        shared = ld.CrossSection.combine([(first, first_factor), (second, first_factor * 0.5)])
+        self.assertAlmostEqual(shared.total.error(**normalization).error, 0.25)
+        projected = shared.project(ld.Axis(ld.scalar('x'), edges=[-0.5, 0.5, 1.5]))
+        np.testing.assert_allclose(projected.total.histogram(**normalization).errors, [0.05, 0.2])
         with self.assertRaises(ld.LadduError):
             ld.CrossSection.combine(
                 [(first, 1.0), (second, 0.5)],
@@ -152,6 +163,44 @@ class FittedCrossSectionTests(unittest.TestCase):
         direct = likelihood.cross_section('signal', generated, luminosity, fit.values)
         restored = fit.artifact().cross_section(likelihood, 'signal', generated_mc=generated, luminosity=luminosity)
         self.assertAlmostEqual(restored.total.central, direct.total.central)
+
+
+class TestEstimateArithmetic(unittest.TestCase):
+    def test_intermediate_estimates_preserve_signed_responses(self) -> None:
+        x = ld.Estimate(3.0, standard_error=0.4, source_id=12)
+        y = ld.Estimate(2.0, standard_error=0.3, source_id=13)
+        z = ld.Estimate(0.0)
+        self.assertAlmostEqual((x + (z - x)).std(), 0.0)
+        self.assertAlmostEqual(((x + y) - x).std(), 0.3)
+        self.assertAlmostEqual(((x * y) / x).std(), 0.3)
+        self.assertAlmostEqual((x / x).std(), 0.0)
+        self.assertAlmostEqual(((x - y) + (x + y)).std(), 0.8)
+        self.assertAlmostEqual(((x + y) - x).error(branching_exposure=True).error, 0.3)
+
+    def test_shared_mc_requires_the_same_weighting_to_cancel(self) -> None:
+        mc = dataset([1.0, 2.0], [1.0, 1.0])
+
+        def integral(expression: ld.Expr) -> ld.Estimate:
+            term = ld.ExtendedNLL(ld.Model(expression), data=mc, accepted_mc=mc, name='signal')
+            context = ld.Likelihood([term]).yield_context('signal', generated_mc=mc, parameters=[])
+            return context.generated_fitted_yield()
+
+        first = integral(ld.scalar('x'))
+        second = integral(3.0 - ld.scalar('x'))
+        self.assertEqual((first - first).error().error, 0.0)
+        difference = (first - second).error()
+        self.assertTrue(np.isnan(difference.error))
+        self.assertIn(('generated_mc_fill', 'covariance_unavailable'), difference.omitted_error_components)
+
+    def test_constant_operands_preserve_paired_draws(self) -> None:
+        z = ld.Estimate(0.0)
+        v = ld.Estimate(2.0, draws=[1.0, 2.0, 3.0], source_id=9)
+        np.testing.assert_array_equal((z + v).draws, (v + z).draws)
+        np.testing.assert_array_equal(((z + v) - v).draws, np.zeros(3))
+        np.testing.assert_array_equal((z - v).draws, -v.draws)
+        np.testing.assert_array_equal((ld.Estimate(6.0) / v).draws, [6.0, 3.0, 2.0])
+        with self.assertRaisesRegex(ld.LadduError, 'draw source'):
+            _ = v + ld.Estimate(2.0, draws=[1.0, 2.0, 3.0], source_id=10)
 
 
 if __name__ == '__main__':
