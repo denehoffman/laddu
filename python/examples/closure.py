@@ -323,7 +323,7 @@ def plot_closure(
     output: Path,
 ) -> dict[str, float]:
     """Plot bootstrap data errors and a refitted 68% projection band."""
-    mass = channel.mass('X')
+    mass = channel.s('X').sqrt()
     limits = (2.0 * channel.particle('ks1').mass, 2.0)
     edges = np.linspace(*limits, bins + 1)
     centers = 0.5 * (edges[:-1] + edges[1:])

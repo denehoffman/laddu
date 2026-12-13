@@ -22,7 +22,7 @@ and each mass interval $b$ has its own complex coefficients.
 ## Partition observed and normalization data
 
 ```python
-mass = generation_channel.mass("X")
+mass = generation_channel.s("X").sqrt()
 mass_edges = np.linspace(1.0, 2.0, 31, dtype=np.float32)
 binning = ld.Bin(mass_edges)
 
