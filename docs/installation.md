@@ -47,6 +47,16 @@ the recipes do not depend on Nix.
 
 `just python-dev-debug` shortens edit/build cycles. Use a release build before benchmarking.
 
+All three distributions ship the same generated type stubs, including overloads.
+A plain `maturin develop` installs the stubs in the checkout. No extra flags are needed.
+
+When you change the Python bindings, `just python-dev` and `just python-dev-debug`
+refresh the stubs from PyO3 before installing the extension. `just check-python-types`
+does the same and checks the examples against the installed package. The pre-commit
+hook also refreshes the stubs, and CI checks that they are current. Include any changes
+under `crates/laddu/stubs/` with the bindings. To change how argument types select
+a return type, edit `scripts/python_stubs.py`.
+
 Run `just test-python` to exercise both pytest and unittest-style Python tests, and
 `just docs-build` to check every documentation page with Sphinx warnings treated as errors.
 

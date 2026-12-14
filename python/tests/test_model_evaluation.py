@@ -187,7 +187,7 @@ class ModelEvaluationTests(unittest.TestCase):
 
     def test_complex_parameter_rejects_invalid_coordinates(self) -> None:
         with self.assertRaisesRegex(ValueError, 'coordinates'):
-            ld.cparameter('beta', coordinates='spherical')
+            ld.cparameter('beta', coordinates='spherical')  # ty: ignore[invalid-argument-type]
 
     def test_parameter_only_complex_value(self) -> None:
         z = ld.complex(ld.parameter('x', initial=2.0), ld.parameter('y', initial=3.0))
@@ -639,7 +639,7 @@ class ModelEvaluationTests(unittest.TestCase):
                         self.subTest(parameters=parameters, dataset=events is not None, method=evaluate.__name__),
                         self.assertRaises(error),
                     ):
-                        evaluate(events, parameters=parameters)
+                        evaluate(events, parameters=parameters)  # ty: ignore[no-matching-overload]
 
     def test_cpu_precision_and_differentiation_settings(self) -> None:
         # 1 + 2**-24 rounds to 1 in f32; f64 retains the increment.

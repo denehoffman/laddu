@@ -23,9 +23,22 @@ dev = [
 
 [tool.maturin]
 module-name = "laddu"
+include = [{ path = "*", from = "out-dir", to = "laddu/", crate_name = "laddu" }]
 
 [tool.uv]
-config-settings = { "maturin.build-args" = "--generate-stubs" }
+# The tutorial scripts build this local package. Most of the extension's
+# Rust sources live in workspace crates outside the Python project.
+cache-keys = [
+  { file = "pyproject.toml" },
+  { file = "../../crates/laddu/build.rs" },
+  { file = "../../crates/laddu/stubs/*" },
+  { file = "Cargo.toml" },
+  { file = "src/**/*.rs" },
+  { file = "../../Cargo.toml" },
+  { file = "../../Cargo.lock" },
+  { file = "../../crates/*/Cargo.toml" },
+  { file = "../../crates/*/src/**/*.rs" },
+]
 
 [tool.uv.sources]
 laddu-mpi = { path = "../laddu-mpi" }

@@ -50,6 +50,7 @@ def main() -> None:
         builder = root / 'builder'
         run('uv', 'venv', str(builder), '--python', python)
         interpreter = str(builder / 'bin/python')
+        maturin = str(builder / 'bin/maturin')
         run('uv', 'pip', 'install', '--python', interpreter, 'maturin>=1.16,<2')
         for package, module in PACKAGES.items():
             # MPI is distributed as source and exercised on standard CPython.
@@ -59,7 +60,7 @@ def main() -> None:
             dist.mkdir()
             manifest = f'python/{package}/Cargo.toml'
             if not python.endswith('t'):
-                run(interpreter, '-m', 'maturin', 'sdist', '--manifest-path', manifest, '--out', str(dist))
+                run(maturin, 'sdist', '--manifest-path', manifest, '--out', str(dist))
                 sdists = list(dist.glob('*.tar.gz'))
                 if len(sdists) != 1:
                     msg = f'Expected one {package} sdist'
@@ -67,14 +68,11 @@ def main() -> None:
                 check_sdist(sdists[0], package)
             if package != 'laddu-mpi':
                 run(
-                    interpreter,
-                    '-m',
-                    'maturin',
+                    maturin,
                     'build',
                     '--locked',
                     '--profile',
                     'dev',
-                    '--generate-stubs',
                     '--features',
                     'pyo3/abi3-py311,pyo3/abi3t-py315',
                     '--manifest-path',
@@ -100,7 +98,7 @@ def main() -> None:
                 '--python',
                 installed_python,
                 '--config-setting',
-                'maturin.build-args=--profile dev --generate-stubs --locked',
+                'maturin.build-args=--profile dev --locked',
                 str(artifacts[0]),
             )
             run(

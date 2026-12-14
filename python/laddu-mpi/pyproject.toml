@@ -13,6 +13,4 @@ dev = ["maturin>=1.16,<2", "ruff", "ty==1.0.0"]
 
 [tool.maturin]
 module-name = "_laddu_mpi"
-
-[tool.uv]
-config-settings = { "maturin.build-args" = "--generate-stubs" }
+include = [{ path = "*", from = "out-dir", to = "_laddu_mpi/", crate_name = "laddu" }]

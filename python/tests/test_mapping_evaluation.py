@@ -60,6 +60,6 @@ def test_mapping_validation_rejects_invalid_input_and_complex_real_projection() 
     with pytest.raises(ld.LadduError, match='real-valued'):
         dataset.evaluate({'x': ld.scalar('x') + 1j}, real=True)
     with pytest.raises(TypeError):
-        dataset.evaluate({'x': object()})  # ty: ignore[invalid-argument-type]
+        dataset.evaluate({'x': object()})  # ty: ignore[no-matching-overload]
     with pytest.raises(TypeError):
-        dataset.evaluate([ld.scalar('x')])  # ty: ignore[invalid-argument-type]
+        dataset.evaluate([ld.scalar('x')])  # ty: ignore[no-matching-overload]

@@ -64,7 +64,7 @@ class BatchInputTests(unittest.TestCase):
     def test_batch_factory_must_be_callable(self) -> None:
         with self.assertRaisesRegex(TypeError, 'batch_factory must be callable'):
             ld.Dataset.from_batches(
-                object(),
+                object(),  # ty: ignore[invalid-argument-type]
                 schema={'p4s': [], 'scalars': []},
             )
 

@@ -77,7 +77,7 @@ jobs:
           manylinux: "2014"
           target: ${{ matrix.platform.target }}
           sccache: ${{ !(startsWith(github.ref, 'refs/tags/')) }}
-          args: --release --locked --out dist --generate-stubs --features pyo3/abi3-py311,pyo3/abi3t-py315 --manifest-path python/laddu/Cargo.toml --interpreter ${{ join(matrix.platform.python_versions, ' ') }}
+          args: --release --locked --out dist --features pyo3/abi3-py311,pyo3/abi3t-py315 --manifest-path python/laddu/Cargo.toml --interpreter ${{ join(matrix.platform.python_versions, ' ') }}
       - name: Upload Artifact
         uses: actions/upload-artifact@v6
         with:
@@ -114,7 +114,7 @@ jobs:
         with:
           target: ${{ matrix.platform.target }}
           sccache: ${{ !(startsWith(github.ref, 'refs/tags/')) }}
-          args: --release --locked --out dist --generate-stubs --features pyo3/abi3-py311,pyo3/abi3t-py315 --manifest-path python/laddu/Cargo.toml --interpreter ${{ join(matrix.platform.python_versions, ' ') }}
+          args: --release --locked --out dist --features pyo3/abi3-py311,pyo3/abi3t-py315 --manifest-path python/laddu/Cargo.toml --interpreter ${{ join(matrix.platform.python_versions, ' ') }}
       - name: Upload Artifact
         uses: actions/upload-artifact@v6
         with:
@@ -154,7 +154,7 @@ jobs:
         with:
           target: ${{ matrix.platform.target }}
           sccache: ${{ !(startsWith(github.ref, 'refs/tags/')) }}
-          args: --release --locked --out dist --generate-stubs --features pyo3/abi3-py311,pyo3/abi3t-py315 --manifest-path python/laddu/Cargo.toml --interpreter ${{ join(matrix.platform.python_versions, ' ') }}
+          args: --release --locked --out dist --features pyo3/abi3-py311,pyo3/abi3t-py315 --manifest-path python/laddu/Cargo.toml --interpreter ${{ join(matrix.platform.python_versions, ' ') }}
       - name: Upload Artifact
         uses: actions/upload-artifact@v6
         with:
@@ -215,7 +215,7 @@ jobs:
           manylinux: "2014"
           target: ${{ matrix.platform.target }}
           sccache: ${{ !(startsWith(github.ref, 'refs/tags/')) }}
-          args: --release --locked --out dist --generate-stubs --features pyo3/abi3-py311,pyo3/abi3t-py315 --manifest-path python/laddu-local/Cargo.toml --interpreter ${{ join(matrix.platform.python_versions, ' ') }}
+          args: --release --locked --out dist --features pyo3/abi3-py311,pyo3/abi3t-py315 --manifest-path python/laddu-local/Cargo.toml --interpreter ${{ join(matrix.platform.python_versions, ' ') }}
       - name: Upload Artifact
         uses: actions/upload-artifact@v6
         with:
@@ -252,7 +252,7 @@ jobs:
         with:
           target: ${{ matrix.platform.target }}
           sccache: ${{ !(startsWith(github.ref, 'refs/tags/')) }}
-          args: --release --locked --out dist --generate-stubs --features pyo3/abi3-py311,pyo3/abi3t-py315 --manifest-path python/laddu-local/Cargo.toml --interpreter ${{ join(matrix.platform.python_versions, ' ') }}
+          args: --release --locked --out dist --features pyo3/abi3-py311,pyo3/abi3t-py315 --manifest-path python/laddu-local/Cargo.toml --interpreter ${{ join(matrix.platform.python_versions, ' ') }}
       - name: Upload Artifact
         uses: actions/upload-artifact@v6
         with:
@@ -292,7 +292,7 @@ jobs:
         with:
           target: ${{ matrix.platform.target }}
           sccache: ${{ !(startsWith(github.ref, 'refs/tags/')) }}
-          args: --release --locked --out dist --generate-stubs --features pyo3/abi3-py311,pyo3/abi3t-py315 --manifest-path python/laddu-local/Cargo.toml --interpreter ${{ join(matrix.platform.python_versions, ' ') }}
+          args: --release --locked --out dist --features pyo3/abi3-py311,pyo3/abi3t-py315 --manifest-path python/laddu-local/Cargo.toml --interpreter ${{ join(matrix.platform.python_versions, ' ') }}
       - name: Upload Artifact
         uses: actions/upload-artifact@v6
         with:

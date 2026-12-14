@@ -37,7 +37,7 @@ uv add "laddu[mpi]"
 ```
 (or use your favorite package manager)
 
-Published wheels include generated type information. When building a public module directly from an sdist, pass `--config-settings="maturin.build-args=--generate-stubs"` to `pip` or `uv` to generate the same stubs locally.
+All three Python packages include type annotations and overloads in wheels and source installs. Use `just python-dev` for a local development install.
 
 ## A small model
 
