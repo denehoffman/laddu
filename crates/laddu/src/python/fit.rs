@@ -7,7 +7,9 @@ use std::{
 };
 
 mod bounded;
+mod profile;
 pub use bounded::{PyBoundedFitConfig, PyBoundedFitResult};
+pub use profile::PyProfileResult;
 pub use solvers::PyLeastSquaresResult;
 
 use laddu_fit::{
@@ -150,16 +152,67 @@ impl PyInformationCriteria {
 #[derive(Clone)]
 /// Stable result of deterministic minimization owned by `laddu`.
 pub struct PyFitResult {
-    inner: MinimizationResult,
+    pub(super) inner: MinimizationResult,
+    // The optimizer can store bounds in transformed coordinates. Preserve
+    // explicit external overrides for conditional fits.
+    bounds: Option<FitBox>,
+}
+
+/// Select the coordinates of one model from a possibly larger simultaneous fit.
+pub(super) fn parameter_indices(available: &[String], names: &[String]) -> PyResult<Vec<usize>> {
+    let mut by_name = HashMap::with_capacity(available.len());
+    for (index, name) in available.iter().enumerate() {
+        if by_name.insert(name, index).is_some() {
+            return Err(PyValueError::new_err(format!(
+                "ambiguous parameter '{name}'"
+            )));
+        }
+    }
+    names
+        .iter()
+        .map(|name| {
+            by_name
+                .get(name)
+                .copied()
+                .ok_or_else(|| pyo3::exceptions::PyKeyError::new_err(name.clone()))
+        })
+        .collect()
 }
 
 impl PyFitResult {
+    fn selected_matrix<'py>(
+        &self,
+        py: Python<'py>,
+        names: &[String],
+        correlation: bool,
+    ) -> PyResult<Bound<'py, PyArray2<f64>>> {
+        let indices = parameter_indices(self.inner.parameter_names(), names)?;
+        let cov = self
+            .inner
+            .covariance()
+            .ok_or_else(|| PyValueError::new_err("fit covariance is unavailable"))?;
+        let matrix =
+            numpy::ndarray::Array2::from_shape_fn((indices.len(), indices.len()), |(i, j)| {
+                let (r, c) = (indices[i], indices[j]);
+                if !correlation {
+                    cov[r][c]
+                } else if cov[r][r] > 0.0 && cov[c][c] > 0.0 {
+                    cov[r][c] / cov[r][r].sqrt() / cov[c][c].sqrt()
+                } else {
+                    f64::NAN
+                }
+            });
+        Ok(PyArray2::from_owned_array(py, matrix))
+    }
+
     fn from_summary(
         summary: laddu_fit::ganesh::core::MinimizationSummary,
         parameter_names: &[String],
         likelihood: &Likelihood,
+        bounds: Option<FitBox>,
     ) -> Result<Self, FitError> {
         Ok(Self {
+            bounds,
             inner: MinimizationResult::from_objective(summary, likelihood, parameter_names)?
                 .with_likelihood_fingerprint(likelihood.artifact_fingerprint_v1())
                 .with_strong_compatibility(likelihood.artifact_compatibility_is_strong()),
@@ -243,6 +296,65 @@ impl PyFitResult {
         }
         Ok(output)
     }
+
+    /// Fitted values in the requested name order, including any subset of a joint fit.
+    #[pyo3(signature = (names: "Sequence[str]") -> "numpy.typing.NDArray[numpy.float64]")]
+    fn values_for<'py>(
+        &self,
+        py: Python<'py>,
+        names: Vec<String>,
+    ) -> PyResult<Bound<'py, PyArray1<f64>>> {
+        let indices = parameter_indices(self.inner.parameter_names(), &names)?;
+        Ok(PyArray1::from_iter(
+            py,
+            indices.into_iter().map(|i| self.inner.values()[i]),
+        ))
+    }
+
+    /// Physical covariance with both axes in the requested name order.
+    /// Raises ValueError when covariance estimation was skipped or failed.
+    #[pyo3(signature = (names: "Sequence[str]") -> "numpy.typing.NDArray[numpy.float64]")]
+    fn covariance_for<'py>(
+        &self,
+        py: Python<'py>,
+        names: Vec<String>,
+    ) -> PyResult<Bound<'py, PyArray2<f64>>> {
+        self.selected_matrix(py, &names, false)
+    }
+
+    /// Correlations in the requested name order. Zero-variance entries are NaN.
+    /// Raises ValueError when covariance estimation was skipped or failed.
+    #[pyo3(signature = (names: "Sequence[str]") -> "numpy.typing.NDArray[numpy.float64]")]
+    fn correlation_for<'py>(
+        &self,
+        py: Python<'py>,
+        names: Vec<String>,
+    ) -> PyResult<Bound<'py, PyArray2<f64>>> {
+        self.selected_matrix(py, &names, true)
+    }
+
+    /// Correlations in fit order, or None without a covariance matrix.
+    #[getter]
+    fn correlation<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyArray2<f64>>>> {
+        self.inner
+            .covariance()
+            .map(|_| self.selected_matrix(py, self.inner.parameter_names(), true))
+            .transpose()
+    }
+
+    /// Physical standard errors by parameter name, or None if unavailable.
+    #[getter]
+    fn named_errors<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
+        let Some(errors) = self.inner.standard_errors() else {
+            return Ok(None);
+        };
+        let result = PyDict::new(py);
+        for (name, err) in self.inner.parameter_names().iter().zip(errors) {
+            result.set_item(name, err)?;
+        }
+        Ok(Some(result))
+    }
+
     #[getter]
     /// Final objective in the ``-2 ln L`` convention.
     fn objective(&self) -> f64 {
@@ -1781,7 +1893,7 @@ impl PyLikelihood {
                 let summary = process_with_python_callbacks(
                     &mut $optimizer, &problem, &(), initial, config, callbacks, to_py_fit_err,
                 )?;
-                return PyFitResult::from_summary(summary, &metadata.parameter_names(), &self.inner)
+                return PyFitResult::from_summary(summary, &metadata.parameter_names(), &self.inner, bounds)
                     .map_err(to_py_fit_err);
             }};
             (@metadata $config:ident, native) => {
@@ -1930,7 +2042,7 @@ impl PyLikelihood {
             callbacks,
             to_py_fit_err,
         )?;
-        PyFitResult::from_summary(summary, &metadata.parameter_names(), &self.inner)
+        PyFitResult::from_summary(summary, &metadata.parameter_names(), &self.inner, bounds)
             .map_err(to_py_fit_err)
     }
 }

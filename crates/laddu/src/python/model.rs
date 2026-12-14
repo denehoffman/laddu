@@ -1,3 +1,5 @@
+mod prediction;
+
 use std::{
     collections::BTreeMap,
     path::PathBuf,
@@ -16,6 +18,7 @@ use pyo3::{
 };
 
 use super::{
+    cross_section::PyEnsemble,
     data::PyDataset,
     error::to_py_err,
     expr::PyExpr,
@@ -108,6 +111,52 @@ impl PyModel {
             .get_or_init(|| IntervalModel::prepare(&self.inner).map_err(|err| err.to_string()))
             .as_ref()
             .map_err(to_py_err)
+    }
+
+    fn gradient_evaluations(
+        &self,
+        py: Python<'_>,
+        dataset: Option<&PyDataset>,
+        free: &[f64],
+        execution: &PyExecution,
+    ) -> PyResult<Vec<laddu_runtime::ValueGradient>> {
+        let params = self.inner.params().values(free).map_err(to_py_err)?;
+        if dataset.is_none() {
+            self.validate_without_dataset(execution.inner.requested_device())?;
+        }
+        let plan = PreparedModel::prepare(&self.inner, &execution.inner).map_err(to_py_err)?;
+        let Some(dataset) = dataset else {
+            let evaluation = py
+                .detach(move || match plan {
+                    PreparedModel::Cpu(plan) => plan.evaluate_with_gradient(&params),
+                    #[cfg(feature = "wgpu")]
+                    PreparedModel::Wgpu(_) => Err(laddu_runtime::RuntimeError::Wgpu(
+                        "model evaluation without a dataset is not supported by the GPU backend"
+                            .into(),
+                    )),
+                })
+                .map_err(to_py_err)?;
+            return Ok(vec![evaluation]);
+        };
+        let dataset = dataset.inner.clone();
+        let evaluations = py
+            .detach(move || {
+                let mut evaluations = Vec::new();
+                for batch in dataset
+                    .batches()
+                    .map_err(|error| laddu_runtime::RuntimeError::Data(error.to_string()))?
+                {
+                    evaluations.extend(plan.evaluate_batch_with_gradient(
+                        &params,
+                        &batch.map_err(|error| {
+                            laddu_runtime::RuntimeError::Data(error.to_string())
+                        })?,
+                    )?);
+                }
+                Ok::<_, laddu_runtime::RuntimeError>(evaluations)
+            })
+            .map_err(to_py_err)?;
+        Ok(evaluations)
     }
 
     fn validate_without_dataset(&self, device: &Device) -> PyResult<()> {
@@ -506,7 +555,7 @@ impl PyModel {
     #[pyo3(signature = (
         dataset=None,
         *,
-        parameters: "Sequence[float] | numpy.typing.NDArray[numpy.float32 | numpy.float64] | dict[str, float] | None" = None,
+        parameters: "Sequence[float] | numpy.typing.NDArray[numpy.float32 | numpy.float64] | dict[str, float] | Ensemble | None" = None,
         execution=None,
         real=false
     ) -> "complex | float | numpy.typing.NDArray[numpy.complex128 | numpy.float64]")]
@@ -517,11 +566,13 @@ impl PyModel {
     /// dataset : Dataset or None, optional
     ///     Events containing any required scalar and four-vector columns.
     ///     Omit or pass ``None`` for expressions that need no event inputs.
-    /// parameters : sequence of float or dict, optional
+    /// parameters : sequence of float, dict or Ensemble, optional
     ///     Free values in :attr:`parameter_names` order, or a partial mapping by
     ///     name. Omitted mapping entries use their defaults; omitting
     ///     ``parameters`` uses :attr:`default_parameters`. Fixed parameters
     ///     retain their fixed values and are not part of the ordered sequence.
+    ///     An Ensemble must supply every free model parameter by name. Extra
+    ///     coordinates from a joint fit are ignored. Results retain draw order.
     /// execution : Execution, optional
     ///     Runtime backend configuration. Without a dataset, defaults to
     ///     automatic CPU/JIT selection; explicit CPU/JIT precision and
@@ -538,6 +589,8 @@ impl PyModel {
     ///     With a dataset, an array of shape ``(n_events,)`` and dtype
     ///     ``complex128`` (``float64`` if ``real=True``). A supplied one-event
     ///     dataset retains its event dimension, returning shape ``(1,)``.
+    ///     An ensemble adds a leading draw axis, even for a single draw.
+    ///     The returned array holds all draw-event pairs in memory.
     ///
     /// Raises
     /// ------
@@ -574,6 +627,11 @@ impl PyModel {
             .cloned()
             .map(Ok)
             .unwrap_or_else(PyExecution::default_inner)?;
+        if let Some(values) = parameters
+            && let Ok(ensemble) = values.cast::<PyEnsemble>()
+        {
+            return self.evaluate_ensemble(py, dataset, &ensemble.borrow(), &execution, real);
+        }
         let free = match parameters {
             Some(values) => model_free_values(&self.inner, values)?,
             None => self.inner.params().initial_free_values(),
@@ -715,22 +773,9 @@ impl PyModel {
             Some(values) => model_free_values(&self.inner, values)?,
             None => self.inner.params().initial_free_values(),
         };
-        let params = self.inner.params().values(&free).map_err(to_py_err)?;
+        let evaluations = self.gradient_evaluations(py, dataset, &free, &execution)?;
         if dataset.is_none() {
-            self.validate_without_dataset(execution.inner.requested_device())?;
-        }
-        let plan = PreparedModel::prepare(&self.inner, &execution.inner).map_err(to_py_err)?;
-        let Some(dataset) = dataset else {
-            let evaluation = py
-                .detach(move || match plan {
-                    PreparedModel::Cpu(plan) => plan.evaluate_with_gradient(&params),
-                    #[cfg(feature = "wgpu")]
-                    PreparedModel::Wgpu(_) => Err(laddu_runtime::RuntimeError::Wgpu(
-                        "model evaluation without a dataset is not supported by the GPU backend"
-                            .into(),
-                    )),
-                })
-                .map_err(to_py_err)?;
+            let evaluation = &evaluations[0];
             return if real {
                 Ok((
                     evaluation.value().re.into_bound_py_any(py)?,
@@ -747,24 +792,6 @@ impl PyModel {
                 ))
             };
         };
-        let dataset = dataset.inner.clone();
-        let evaluations = py
-            .detach(move || {
-                let mut evaluations = Vec::new();
-                for batch in dataset
-                    .batches()
-                    .map_err(|error| laddu_runtime::RuntimeError::Data(error.to_string()))?
-                {
-                    evaluations.extend(plan.evaluate_batch_with_gradient(
-                        &params,
-                        &batch.map_err(|error| {
-                            laddu_runtime::RuntimeError::Data(error.to_string())
-                        })?,
-                    )?);
-                }
-                Ok::<_, laddu_runtime::RuntimeError>(evaluations)
-            })
-            .map_err(to_py_err)?;
         if real {
             let values = evaluations.iter().map(|value| value.value().re).collect();
             let gradients = evaluations
