@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.34.1](https://github.com/denehoffman/laddu/compare/v0.34.0...v0.34.1) (2026-12-14)
+
+
+### Bug Fixes
+
+* **amplitudes:** Preserve production tags and complex inputs in coupled-channel solves ([bafce4d](https://github.com/denehoffman/laddu/commit/bafce4d0f350cee3403e587a0cd9074c6f7ea2d8))
+
 ## [0.34.0](https://github.com/denehoffman/laddu/compare/v0.33.0...v0.34.0) (2026-12-14)
 
 
