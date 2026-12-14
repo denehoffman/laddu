@@ -8,6 +8,8 @@ from pathlib import Path
 from shutil import which
 from subprocess import DEVNULL, PIPE, CalledProcessError, run
 
+from docutils import nodes
+
 project = 'laddu'
 author = 'Nathaniel Dene Hoffman'
 try:
@@ -101,7 +103,30 @@ def _skip_duplicate_members(app, what, name, obj, skip, options):
     return skip
 
 
+def _theme_tutorial_plots(app, doctree):
+    """Let Furo switch a tutorial plot without duplicating its caption or card."""
+    if app.builder.format != 'html':
+        return
+    for image in list(doctree.findall(nodes.image)):
+        uri = image['uri']
+        if not uri.endswith('.png') or uri.endswith('-dark.png'):
+            continue
+        source, _ = app.env.relfn2path(uri)
+        if not source.startswith('tutorials/figures/'):
+            continue
+        # Let the browser defer the hidden version and offscreen cards.
+        image['loading'] = 'lazy'
+        dark = image.deepcopy()
+        dark['uri'] = uri.removesuffix('.png') + '-dark.png'
+        dark['ids'] = []
+        image['classes'].append('only-light')
+        dark['classes'].append('only-dark')
+        image.parent.insert(image.parent.index(image) + 1, dark)
+
+
 def setup(app):
+    # Register both sources before Sphinx collects images.
+    app.connect('doctree-read', _theme_tutorial_plots, priority=400)
     app.connect('autoapi-skip-member', _skip_duplicate_members)
 
 

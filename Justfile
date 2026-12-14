@@ -88,6 +88,35 @@ test-python-artifacts: wheels
 docs-install: sync-python
     uv pip install --python "{{python_venv}}/bin/python" -r docs/requirements.txt
 
+# Render light and dark tutorial plots from one run of each example.
+tutorial-plots:
+    #!/usr/bin/env zsh
+    set -euo pipefail
+    export PYTHONPATH="{{project_root}}/docs${PYTHONPATH:+:$PYTHONPATH}"
+    export MPLBACKEND=module://tutorial_plots
+    uv run python/examples/first_spectrum.py --output docs/tutorials/figures/first-spectrum.png
+    uv run python/examples/decay_fit.py --output docs/tutorials/figures/decay-fit.png
+    uv run python/examples/angular_fit.py --output docs/tutorials/figures/angular-fit.png
+    uv run python/examples/angular_maps.py --output docs/tutorials/figures
+    uv run python/examples/phase_motion.py --output docs/tutorials/figures/phase-motion.png
+    uv run python/examples/identical_pions.py --output docs/tutorials/figures/identical-pions.png
+    uv run python/examples/frame_rotation.py --output docs/tutorials/figures/frame-rotation.png
+    uv run python/examples/proposal_efficiency.py --output docs/tutorials/figures/proposal-efficiency.png
+    uv run python/examples/wave_stability.py --output docs/tutorials/figures/wave-stability.png
+    uv run python/examples/fit_coverage.py --output docs/tutorials/figures/fit-coverage.png
+    uv run python/examples/hmc_diagnostics.py --output docs/tutorials/figures/hmc-diagnostics.png
+    uv run python/examples/phase_ambiguity.py --output docs/tutorials/figures/phase-ambiguity.png
+    uv run python/examples/posterior_prediction.py --output docs/tutorials/figures/posterior-prediction.png
+    uv run python/examples/residual_map.py --output docs/tutorials/figures/residual-map.png
+    uv run python/examples/beam_acceptance.py --output docs/tutorials/figures/beam-acceptance.png
+    uv run python/examples/width_profile.py --output docs/tutorials/figures
+    uv run python/examples/dalitz_plot.py --output docs/tutorials/figures/dalitz-plot.png
+    uv run python/examples/pole_scan.py --output docs/tutorials/figures/pole-scan.png
+    uv run python/examples/polarization_bounds.py --output docs/tutorials/figures/polarization-bounds.png
+    uv run python/examples/paired_cuts.py --output docs/tutorials/figures/paired-cuts.png
+    uv run python/examples/certified_amplitude_fit.py --output target/tutorial-plots
+    cp target/tutorial-plots/{mass-spectrum,fit-landscape}{,-dark}.png docs/tutorials/figures/
+
 # Build the Markdown/Sphinx documentation with warnings treated as errors.
 docs-build: require-docs
     uv run --no-sync --project "{{python_project}}" sphinx-build -E -W --keep-going -b html docs docs/_build/html

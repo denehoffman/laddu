@@ -5,6 +5,10 @@ is chosen. Generation requires the reaction topology from
 {doc}`quantum-numbers` plus proposal distributions for initial momenta,
 intermediate masses, and vertices.
 
+For a shorter example that starts with a parent at rest, see
+{doc}`dalitz-plot`. Here we include the production step so that we can
+reuse the generated events for {doc}`polarized-photoproduction`.
+
 ## Add generation proposals
 
 For $\gamma p\to Xp$, $X\to K_S^0K_S^0$, the proposal may sample the photon
@@ -78,11 +82,16 @@ can be nonzero. It need not resemble the physical distribution. A uniform
 mixture in an otherwise forward-peaked proposal protects low-probability
 regions from receiving no samples.
 
+In {doc}`proposal-efficiency` you can change the mixture and measure
+both the effective sample size and the number of proposals needed
+to generate 500 unweighted events.
+
 ## Unweighted phase space with a certified envelope
 
-When no physical model is available, `generator.unweighted` can sample the
-phase-space proposal itself. Ask `laddu` to prove an upper bound on its event
-weights before rejection sampling:
+Use `generator.unweighted` with no intensity model to sample phase
+space. The generator first draws from the proposal and then uses
+rejection sampling to remove its bias. Request a proof of the maximum
+event weight with `proven_envelope=True`.
 
 ```python
 certificate = generator.phase_space_envelope()
@@ -186,6 +195,25 @@ Evaluate the invariants that will enter the model and check their support:
 mass_x = generation_channel.s("X").sqrt()
 
 mass_values = generated_mc.evaluate(mass_x, real=True)
+```
+
+To see what the generator weights correct, fill the same observable twice.
+The raw histogram counts proposals, and the weighted one estimates the
+phase-space distribution. Divide each by its total weight to
+compare the fractions in equal-width bins.
+
+```python
+import matplotlib.pyplot as plt
+import numpy as np
+
+edges = np.linspace(1.0, 2.0, 31)
+fig, ax = plt.subplots()
+for weighted, label in [(False, "Proposals"), (True, "Phase space")]:
+    h = generated_mc.histogram(mass_x, bin_edges=edges, event_weights=weighted)
+    ax.stairs(np.asarray(h.counts) / sum(h.counts), edges, label=label)
+ax.set(xlabel="Pair mass (GeV)", ylabel="Fraction per bin")
+ax.legend()
+plt.show()
 ```
 
 Verify thresholds, four-momentum conservation, finite weights, coverage near

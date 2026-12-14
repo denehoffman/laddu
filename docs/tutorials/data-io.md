@@ -5,6 +5,10 @@ named real scalars, exact integer row-data columns, and one statistical weight
 per event. Expressions request four-vectors and real scalars by name. Integer
 columns carry identifiers and other payload independently of expressions.
 
+For a first plot, start with {doc}`first-plot`. Use this chapter to
+replace the simulated arrays with your own columns, inspect a file, or
+process a dataset in batches.
+
 ## Construct data from NumPy arrays
 
 Four-vectors have shape `(events, 4)` in $(E,p_x,p_y,p_z)$ order. Scalar
@@ -33,6 +37,26 @@ events = ld.Dataset.from_arrays(
     weights=np.array([1.0, 0.8], dtype=np.float32),
 )
 ```
+
+Supply only the column groups you have. For example,
+`ld.Dataset.from_arrays(scalars={"time": times})` creates a scalar-only
+dataset, and `ld.Dataset.from_arrays(p4s={"beam": beam})` works without
+scalar inputs. All supplied arrays must have the same number of rows.
+
+Check one physical quantity before moving on to a larger file. The
+event name `"recoil"` connects the expression to the four-vectors above.
+
+```python
+recoil = ld.Vec4.event("recoil")
+momentum = recoil.momentum.mag()
+print(events.evaluate(momentum, real=True))
+spectrum = events.histogram(momentum, bin_edges=[0.0, 0.6, 0.8])
+print(spectrum.counts)
+```
+
+The two momenta are about 0.56 and 0.71 GeV. The bin contents are 1.0
+and 0.8 because `histogram` includes the event weights. Add
+`event_weights=False` to count each row once.
 
 All columns must contain the same number of events. Duplicate names, invalid
 four-vector shapes, and length mismatches fail at construction.
@@ -66,6 +90,7 @@ Convenience readers infer the `laddu` schema and create lazy datasets:
 ```python
 data = ld.read_parquet("accepted/*.parquet")
 control = ld.read_root("control.root", tree="events")
+print(data.p4_names(), data.scalar_names(), data.column_names())
 ```
 
 No dtype declarations are needed for ordinary reads: native readers discover

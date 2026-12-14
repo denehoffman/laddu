@@ -23,6 +23,20 @@
 .tutorial-card p { margin-bottom: 0; }
 .bd-main .bd-content .bd-article-container { max-width: 54rem; }
 
+/* Keep the full axes visible and line up the titles in each row of plots. */
+#tutorials .sd-card-img-top {
+  box-sizing: border-box;
+  object-fit: contain;
+  padding: .5rem;
+}
+
+#tutorials .sd-card-img-top.only-light { background-color: #fff; }
+#tutorials .sd-card-img-top.only-dark { background-color: #171b20; }
+
+@media (min-width: 48rem) {
+  #tutorials .sd-card-img-top { aspect-ratio: 2 / 1; }
+}
+
 @media (max-width: 42rem) {
   .hero { grid-template-columns: 1fr; text-align: center; }
   .hero img { margin: auto; max-width: 10rem; }

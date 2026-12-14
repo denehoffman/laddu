@@ -1,9 +1,9 @@
 # Fitting models across bins of event data
 
-Here the data and accepted MC are partitioned by an observable, and an
-independent angular model is fitted in each interval. The model itself is not a
-"binned model": the likelihood still evaluates individual events within every
-bin.
+For a runnable example, {doc}`phase-motion` fits one complex wave in
+each mass interval and plots the trajectory with covariance ellipses.
+Here we extend that idea to a joint fit with separate parameters in
+each bin. Each likelihood term still evaluates individual events.
 
 For measured bin contents with error bars, use a
 [Gaussian likelihood over bins](likelihoods.md#combine-event-data-and-bins-with-error-bars).

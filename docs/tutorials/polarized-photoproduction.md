@@ -5,6 +5,9 @@ for $\gamma p\to Xp$, followed by $X\to ab$. The purpose is the construction
 pattern: an analysis must still document and validate its own phase, frame, and
 polarization conventions.
 
+To check your choice of axes, {doc}`rotate a spin-one state <frame-rotation>`
+and compare complex amplitudes for the same decay directions.
+
 ## Sequential helicity amplitude
 
 For photon, target, recoil, and resonance helicities
@@ -96,6 +99,7 @@ proposal box and uses them in the intensity enclosure. In this example
 $0\le P_\gamma\le1$ is enough for PSD over the entire azimuth range.
 Verify the final scaled matrix because its trace is one.
 
+(circular-density)=
 ## Linear and circular beam polarization
 
 Use the same check when the beam has circular polarization. In the helicity
@@ -111,6 +115,10 @@ $$
 $$
 
 ```python
+import laddu as ld
+
+polarization = ld.scalar("beam_polarization")
+polarization_angle = ld.scalar("polarization_angle")
 circular = ld.scalar("beam_circular_polarization")
 rho_gamma = (0.5 * ld.matrix(
     [
@@ -118,9 +126,10 @@ rho_gamma = (0.5 * ld.matrix(
         [-polarization * ld.cis(2.0 * polarization_angle), 1.0 - circular],
     ]
 )).verify(ld.MatrixChecks(psd=True, trace=1))
-
-model = ld.Model(rho_gamma.quadratic_form(helicity_amplitudes))
 ```
+
+Use `ld.Model(rho_gamma.quadratic_form(helicity_amplitudes))` with the
+same helicity vector as in the linear case.
 
 The eigenvalues are $(1\pm\sqrt{P_L^2+P_C^2})/2$. The joint support must
 satisfy $P_L^2+P_C^2\le1$. For example, independent sources with
@@ -128,6 +137,89 @@ $P_L\in[0.25,0.75]$, $P_C\in[-0.5,0.5]$, and $\Phi\in[0,\pi]$ satisfy
 this condition everywhere on their box. For pure circular polarization,
 $P_L=0$ and $P_C=\pm1$ select the corresponding helicity intensity.
 See [Glazier and Mathieu, Appendix A](https://arxiv.org/html/2509.18827v2#A2).
+
+(polarization-bounds)=
+### How much can the beam change the intensity?
+
+Freeze the kinematics at one point and take
+$\boldsymbol{\mathcal A}=(1,i/2)^\mathsf{T}$. Which intensities can the
+beam produce if both polarization components vary? The two dots below
+give individual settings. The rectangle covers the entire
+range of both components.
+
+```{figure} figures/polarization-bounds.png
+:alt: A box of linear and circular beam polarizations lies inside the physical semicircle. Both intensity curves stay in the shaded angular bounds.
+
+The two curves use $P_L=0.5$ and opposite circular polarizations.
+Each step of the shaded band covers all beam settings in the box and
+all angles in a $7.5^\circ$ bin.
+```
+
+Run the {ref}`density matrix block <circular-density>` above first. Then
+pair the verified `rho_gamma` with a fixed helicity vector.
+The event inputs are intervals, so one evaluation covers a full bin.
+
+```python
+import math
+
+fixed = ld.vector([1.0, 0.5j])
+scan = ld.Model(rho_gamma.quadratic_form(fixed))
+
+def bound_bin(left, right):
+    return scan.evaluate_bounded(event_bounds={"scalars": {
+        "beam_polarization": (0.25, 0.75),
+        "beam_circular_polarization": (-0.5, 0.5),
+        "polarization_angle": (left, right),
+    }}, real=True)
+
+lo, hi = bound_bin(0.0, math.pi / 24)
+```
+
+For these amplitudes you can check the sign of the interference by hand.
+
+$$
+I(\Phi)=\frac58+\frac38 P_C-\frac12 P_L\sin(2\Phi).
+$$
+
+Reversing $P_C$ from $-0.5$ to $+0.5$ raises the intensity by $3/8$
+at **every** angle. The depth of the modulation depends on $P_L$.
+The band describes allowed values given the input ranges. It carries
+no probability or confidence level.
+
+Draw the band with `stairs`. Its upper and lower edges each have one
+value per bin. The angles passed to `laddu` are in radians. Convert the
+edges to degrees for display.
+
+```python
+import matplotlib.pyplot as plt
+import numpy as np
+
+edges = np.linspace(0, np.pi, 25)
+limits = np.array([bound_bin(a, b) for a, b in zip(edges[:-1], edges[1:])])
+fig, ax = plt.subplots()
+ax.stairs(limits[:, 1], np.rad2deg(edges), baseline=limits[:, 0], fill=True, alpha=0.25)
+phi = np.linspace(0, np.pi, 361)
+for pc in (-0.5, 0.5):
+    settings = ld.Dataset.from_arrays(scalars={
+        "beam_polarization": np.full_like(phi, 0.5),
+        "beam_circular_polarization": np.full_like(phi, pc),
+        "polarization_angle": phi,
+    })
+    ax.plot(np.rad2deg(phi), scan.evaluate(settings, real=True), label=f"PC = {pc:+.1f}")
+ax.set(xlabel="Polarization angle (degrees)", ylabel="Intensity")
+ax.legend()
+plt.show()
+```
+
+```sh
+uv run python/examples/polarization_bounds.py
+```
+
+Try raising the upper limit on $P_L$ to $0.9$ while keeping
+$|P_C|\le 0.5$. The corner $(0.9,0.5)$ lies outside the physical region.
+Checking that corner alone gives a negative eigenvalue. If an instrument
+imposes a correlation between the two components, use smaller boxes
+that stay inside its allowed region.
 
 ## Expose the same intensity as a sum of squares
 

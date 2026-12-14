@@ -31,6 +31,83 @@ converged = [fit.converged for fit in fits]
 The fit summaries follow the ensemble's draw order, including nonconverged
 results. The default return value remains an `Ensemble`.
 
+To see how repeated rows affect ordinary fit errors, measure
+{doc}`interval coverage in simulated experiments <fit-coverage>`.
+
+(paired-cuts)=
+## How many events did a tighter cut remove?
+
+Suppose a selection keeps 537 of 600 events. The change is 63 events.
+How uncertain is that change? Most events contribute to **both** counts.
+Give each of those events the same Poisson multiplier in both selections
+and its contribution to the difference cancels exactly.
+
+```{figure} figures/paired-cuts.png
+:alt: Paired bootstrap yields cluster along a diagonal. Their difference has a standard deviation of 8.1 events, compared with 34.1 for independent resampling.
+
+Each point represents one of 1,200 replicas. Independent resampling can even
+produce a negative loss, where a subset appears larger than its parent.
+```
+
+The example uses a simulated absolute residual in units of detector
+resolution. Two runs reuse the same event numbers, so we identify an
+observation by both integers. Define the groups **before** filtering.
+
+```python
+import laddu as ld
+import matplotlib.pyplot as plt
+import numpy as np
+```
+
+```{literalinclude} ../../python/examples/paired_cuts.py
+:language: python
+:start-at: DRAWS =
+:end-before: def style
+```
+
+Use the same sequence of seeds on both selections. The last line checks
+every replica against a third calculation that counts the rejected events
+directly.
+
+```{literalinclude} ../../python/examples/paired_cuts.py
+:language: python
+:start-at: loose = observations()
+:end-at: np.testing.assert_array_equal
+:dedent: 4
+```
+
+Here each event has one row of unit weight and bootstrap variance one. The paired
+difference has variance $600-537=63$. Resampling the two samples independently
+gives variance $600+537=1137$. The observed standard deviations of 8.1
+and 34.1 events are close to $\sqrt{63}$ and $\sqrt{1137}$.
+
+We now have one pair of yields per replica, so the inputs to Matplotlib
+are ordinary arrays. Use common bin edges to compare the widths.
+
+```python
+fig, (joint, loss) = plt.subplots(1, 2, figsize=(10, 4), layout="constrained")
+edges = np.histogram_bin_edges(np.r_[before - paired, before - independent], bins=50)
+for label, after in [("Independent", independent), ("Paired", paired)]:
+    joint.scatter(before, after, s=5, alpha=0.2)
+    loss.hist(before - after, bins=edges, histtype="step", label=label)
+joint.set(xlabel="Yield before cut", ylabel="Yield after cut")
+loss.axvline(len(rejected), ls="--", color="gray")
+loss.set(xlabel="Yield lost", ylabel="Replicas per bin")
+loss.legend()
+plt.show()
+```
+
+```sh
+uv run python/examples/paired_cuts.py
+```
+
+Try changing `CUT`. As the selections become identical, the paired
+difference approaches zero in every draw. For signed or repeated rows,
+sum the weights within each physical observation before squaring its
+contribution to the variance.
+
+## Group identity and replay
+
 Equal tuples share one Poisson multiplier, applied to the existing signed
 weight. Integer columns retain their full precision, including uint64 values
 above 2**53. Float expression scalars cannot serve as grouping columns. Use

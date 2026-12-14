@@ -13,6 +13,10 @@ $$
 
 where each $\theta_d$ contains shared and dataset-specific coordinates.
 
+Try {doc}`beam-acceptance` to see how a plausible joint result can hide
+disagreement between the individual fits. That example uses two normalized
+terms. The extended fit below also estimates rates.
+
 ## One shape, several data-taking periods
 
 Suppose two periods have different acceptance but share resonance parameters.
