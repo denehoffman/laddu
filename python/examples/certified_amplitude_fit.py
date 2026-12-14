@@ -22,7 +22,7 @@ import argparse
 import json
 from pathlib import Path
 from time import perf_counter
-from typing import TYPE_CHECKING, ParamSpec, TypeVar
+from typing import TYPE_CHECKING, TypeVar
 
 import laddu as ld
 import matplotlib.pyplot as plt
@@ -55,13 +55,12 @@ TRUTH_COLOR = '#49668a'
 GLOBAL_COLOR = '#007c73'
 LOCAL_COLOR = '#bd521c'
 
-P = ParamSpec('P')
 T = TypeVar('T')
 
 
-def timed(run: Callable[P, T], /, *args: P.args, **kwargs: P.kwargs) -> tuple[T, float]:
+def timed(run: Callable[[], T]) -> tuple[T, float]:
     start = perf_counter()
-    result = run(*args, **kwargs)
+    result = run()
     return result, perf_counter() - start
 
 
@@ -159,7 +158,7 @@ def plot_spectrum(
     # The amplitude depends only on the invariant mass, so X can be at rest here.
     momenta = np.zeros((len(grid), 4))
     momenta[:, 0] = grid
-    mass_scan = ld.Dataset.from_arrays(p4s={'X': momenta}, scalars={})
+    mass_scan = ld.Dataset.from_arrays(p4s={'X': momenta})
     proton_mass = ld.particles.PROTON.mass
     kaon_mass = ld.particles.K_SHORT.mass
     cm_squared = proton_mass**2 + 2.0 * proton_mass * BEAM_ENERGY
@@ -176,7 +175,7 @@ def plot_spectrum(
     )
     for mass, label, color, line_style in [
         (TRUE_MASS, f'Generated · {TRUE_MASS:.3f} GeV', TRUTH_COLOR, '--'),
-        (global_mass, f'Global fit · {global_mass:.3f} GeV', GLOBAL_COLOR, '-'),
+        (global_mass, f'Bounded fit · {global_mass:.3f} GeV', GLOBAL_COLOR, '-'),
         (local_mass, f'Other L-BFGS-B minimum · {local_mass:.3f} GeV', LOCAL_COLOR, ':'),
     ]:
         density = phase_space * model.evaluate(mass_scan, parameters={'mass': mass}, real=True)
@@ -184,7 +183,7 @@ def plot_spectrum(
         ax.plot(grid, expected, label=label, color=color, linestyle=line_style, linewidth=2.3)
 
     ax.set(xlim=MASS_RANGE, ylim=(0, None), xlabel=r'$K_S K_S$ invariant mass (GeV)', ylabel='Events per bin')
-    ax.set_title(r'Certified pseudo-data for $\gamma p \to (K_S K_S)\,p$', loc='left', color=INK, weight='bold', pad=12)
+    ax.set_title(r'Mass spectrum for $\gamma p \to (K_S K_S)\,p$', loc='left', color=INK, weight='bold', pad=12)
     ax.legend(loc='upper right', frameon=False, labelcolor=INK)
     fig.savefig(output, dpi=175, facecolor='white')
     plt.close(fig)
@@ -238,9 +237,9 @@ def plot_landscape(
     )
     detail.plot(zoom, [delta_objective(mass) for mass in zoom], color=INK, linewidth=1.8)
     detail.axvline(TRUE_MASS, color=TRUTH_COLOR, linestyle='--', linewidth=1.3, label='Generated mass')
-    detail.scatter(global_mass, global_objective, color=GLOBAL_COLOR, s=25, zorder=3, label='Global fitted point')
+    detail.scatter(global_mass, global_objective, color=GLOBAL_COLOR, s=25, zorder=3, label='Bounded fit')
     detail.set(xlim=(zoom[0], zoom[-1]), xlabel='Mass (GeV)')
-    detail.set_title('Near the global minimum', loc='left', fontsize=12, weight='bold', color=INK)
+    detail.set_title('Near the best fit', loc='left', fontsize=12, weight='bold', color=INK)
     detail.legend(loc='upper center', edgecolor='none', facecolor='white', framealpha=0.95, fontsize=8, labelcolor=INK)
 
     starts.axvline(global_mass, color=GLOBAL_COLOR, linewidth=0.9, alpha=0.35)
@@ -251,12 +250,13 @@ def plot_landscape(
         color = GLOBAL_COLOR if abs(final - global_mass) <= RESTART_MASS_TOLERANCE else LOCAL_COLOR
         starts.plot([initial, final], [index, index], color=color, alpha=0.5, linewidth=1.1)
         starts.scatter(initial, index, s=18, facecolor='white', edgecolor=color, linewidth=1, zorder=3)
-        starts.scatter(final, index, s=18, color=color, zorder=3)
+        marker = 'o' if fit.converged else 'x'
+        starts.scatter(final, index, s=22, marker=marker, color=color, zorder=3, clip_on=False)
     starts.set(
         ylim=(len(restarts) + 0.7, 0.3), yticks=[1, 5, 10, 15, 20], ylabel='Restart', xlabel='Resonance mass (GeV)'
     )
     starts.set_title(
-        'L-BFGS-B restarts · open circles are starts, filled circles are endpoints',
+        r'L-BFGS-B restarts      $\circ$ Start      $\bullet$ Converged      $\times$ Stopped without convergence',
         loc='left',
         fontsize=12,
         weight='bold',
@@ -279,7 +279,6 @@ def main() -> None:
     """Generate, fit, time, and plot a seeded closure test."""
     args = _parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
-    plt.switch_backend('Agg')
 
     generator = build_generator()
     mass_squared = ld.Vec4.event('X').m2()
@@ -289,13 +288,14 @@ def main() -> None:
     # The weighted phase-space sample is used only for likelihood normalization.
     accepted_mc, _ = generator.weighted(MC_EVENTS, seed=MC_SEED)
     (data, report), generation_seconds = timed(
-        generator.unweighted,
-        DATA_EVENTS,
-        model=model,
-        parameters={'mass': TRUE_MASS},
-        proven_envelope=True,
-        max_proposals=100_000,
-        seed=DATA_SEED,
+        lambda: generator.unweighted(
+            DATA_EVENTS,
+            model=model,
+            parameters={'mass': TRUE_MASS},
+            proven_envelope=True,
+            max_proposals=100_000,
+            seed=DATA_SEED,
+        )
     )
     if (weight_interval := report.proven_weight_interval) is None or report.envelope != weight_interval[1]:
         message = 'generation did not use the certified rejection ceiling'
@@ -311,19 +311,15 @@ def main() -> None:
     terminators = [ld.ganesh.MaxSteps(120)]
 
     initial = likelihood.sample_parameters(seed=RESTART_SEED)
-    single, single_seconds = timed(likelihood.fit, initial, config=local_config, terminators=terminators)
-    if not isinstance(single, ld.FitResult):
-        message = 'expected an L-BFGS-B fit result'
-        raise TypeError(message)
+    single, single_seconds = timed(lambda: likelihood.fit(initial, config=local_config, terminators=terminators))
     restarts, restarts_seconds = timed(
-        likelihood.fit_restarts, RESTARTS, config=local_config, seed=RESTART_SEED, terminators=terminators
+        lambda: likelihood.fit_restarts(RESTARTS, config=local_config, seed=RESTART_SEED, terminators=terminators)
     )
 
     bounded_config = ld.BoundedFitConfig(absolute_tolerance=args.absolute_tolerance)
-    bounded, bounded_seconds = timed(likelihood.fit, config=bounded_config, max_evaluations=args.max_evaluations)
-    if not isinstance(bounded, ld.BoundedFitResult):
-        message = 'expected a bounded fit result'
-        raise TypeError(message)
+    bounded, bounded_seconds = timed(
+        lambda: likelihood.fit(config=bounded_config, max_evaluations=args.max_evaluations)
+    )
     parameters, minimum = bounded.parameters, bounded.minimum
     if parameters is None or minimum is None:
         message = f'global fit returned no bounded solution ({bounded.stop_reason})'
@@ -332,10 +328,11 @@ def main() -> None:
     global_mass = parameters['mass']
     best = min(restarts, key=lambda fit: fit.objective)
     other_fits = [fit for fit in restarts if abs(fit.named_parameters['mass'] - global_mass) > RESTART_MASS_TOLERANCE]
-    if not other_fits:
-        message = 'no restart reached the second basin for the seeded example'
+    converged_alternatives = [fit for fit in other_fits if fit.converged]
+    if not converged_alternatives:
+        message = 'no restart converged to a different minimum for the seeded example'
         raise RuntimeError(message)
-    local = min(other_fits, key=lambda fit: fit.objective)
+    local = min(converged_alternatives, key=lambda fit: fit.objective)
     local_mass = local.named_parameters['mass']
     summary = {
         'fit_bounds_gev': FIT_BOUNDS,
