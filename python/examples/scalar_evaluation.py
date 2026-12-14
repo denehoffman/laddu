@@ -15,8 +15,6 @@ value = model.evaluate(parameters=parameters)
 gradient_value, gradient = model.value_and_gradient(parameters=parameters)
 
 # df/dx = 2*(x + i*y), df/dy = 2*i*(x + i*y).
-assert isinstance(value, complex)
-assert isinstance(gradient_value, complex)
 assert model.parameter_names == ['x', 'y']
 assert gradient.shape == (2,)
 np.testing.assert_allclose([value, gradient_value], [-4.0 + 12.0j, -4.0 + 12.0j], rtol=0, atol=1e-12)
@@ -25,7 +23,6 @@ np.testing.assert_allclose(gradient, [4.0 + 6.0j, -6.0 + 4.0j], rtol=0, atol=1e-
 # Explicit None, defaults, and ordered sequences use the same public methods.
 np.testing.assert_allclose(model.evaluate(None), value, rtol=0, atol=1e-12)
 real_value, real_gradient = model.value_and_gradient(None, parameters=[2.0, 3.0], real=True)
-assert isinstance(real_value, float)
 np.testing.assert_allclose(real_value, -4.0, rtol=0, atol=1e-12)
 np.testing.assert_allclose(real_gradient, [4.0, -6.0], rtol=0, atol=1e-12)
 
@@ -39,11 +36,9 @@ np.testing.assert_allclose(component_gradient, [-1.0 - 0.5j], rtol=0, atol=1e-12
 
 # An event-dependent expression requires a dataset, even for one example event.
 event_model = ld.Model(ld.scalar('mass') * ld.parameter('scale', initial=2.0))
-dataset = ld.Dataset.from_arrays(p4s={}, scalars={'mass': np.array([1.5])})
+dataset = ld.Dataset.from_arrays(scalars={'mass': np.array([1.5])})
 values = event_model.evaluate(dataset, parameters={'scale': 3.0}, real=True)
 gradient_values, gradients = event_model.value_and_gradient(dataset=dataset, parameters={'scale': 3.0}, real=True)
-assert isinstance(values, np.ndarray)
-assert isinstance(gradient_values, np.ndarray)
 assert values.shape == (1,)
 assert gradients.shape == (1, 1)
 np.testing.assert_allclose(values, [4.5], rtol=0, atol=1e-12)

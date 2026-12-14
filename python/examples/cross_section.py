@@ -85,13 +85,9 @@ def subset_dataset(
             [dataset.evaluate(component, execution=execution, real=True) for component in (p4.e, p4.px, p4.py, p4.pz)]
         )[mask]
     scalars = {
-        name: np.asarray(
-            dataset.evaluate(ld.scalar(name), execution=execution, real=True),
-            dtype=float,
-        )[mask]
-        for name in dataset.scalar_names()
+        name: dataset.evaluate(ld.scalar(name), execution=execution, real=True)[mask] for name in dataset.scalar_names()
     }
-    weights = np.asarray(dataset.weights(), dtype=float)[mask]
+    weights = dataset.weights()[mask]
     return ld.Dataset.from_arrays(p4s=p4s, scalars=scalars, weights=weights)
 
 
@@ -103,7 +99,7 @@ def accept_mc(
     seed: int,
 ) -> ld.Dataset:
     """Apply a mass-dependent Bernoulli acceptance to phase-space MC."""
-    masses = np.asarray(generated.evaluate(mass, execution=execution, real=True), dtype=float)
+    masses = generated.evaluate(mass, execution=execution, real=True)
     rng = np.random.default_rng(seed)
     mask = rng.random(len(masses)) < acceptance_values(masses, period)
     if not np.any(mask):
@@ -152,23 +148,17 @@ def plot_acceptance_diagnostics(
         distributions,
         strict=True,
     ):
-        generated_mass = np.asarray(
-            generated.evaluate(mass, execution=execution, real=True),
-            dtype=float,
-        )
-        accepted_mass = np.asarray(
-            accepted.evaluate(mass, execution=execution, real=True),
-            dtype=float,
-        )
+        generated_mass = generated.evaluate(mass, execution=execution, real=True)
+        accepted_mass = accepted.evaluate(mass, execution=execution, real=True)
         generated_counts, _ = np.histogram(
             generated_mass,
             bins=edges,
-            weights=np.asarray(generated.weights(), dtype=float),
+            weights=generated.weights(),
         )
         accepted_counts, _ = np.histogram(
             accepted_mass,
             bins=edges,
-            weights=np.asarray(accepted.weights(), dtype=float),
+            weights=accepted.weights(),
         )
         empirical_acceptance = np.divide(
             accepted_counts,
