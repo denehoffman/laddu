@@ -89,7 +89,6 @@ def maturin_jobs(
                 '--locked',
                 '--out',
                 'dist',
-                '--generate-stubs',
                 '--features',
                 PYTHON_ABI_FEATURES,
             ),
@@ -126,10 +125,7 @@ PR_CONCURRENCY = Concurrency(
 )
 RUST_EXCLUDES = '--exclude laddu-python --exclude laddu-python-local --exclude laddu-python-mpi'
 UV_SYNC = 'uv sync --frozen --inexact --no-install-project --project python/laddu'
-DEVELOP = (
-    'uv run --no-sync --directory python/laddu maturin develop '
-    '--manifest-path Cargo.toml --locked --release --generate-stubs'
-)
+DEVELOP = 'uv run --no-sync --directory python/laddu maturin develop --manifest-path Cargo.toml --locked --release'
 
 
 def changes_job() -> Job:
@@ -225,9 +221,14 @@ ci_workflow = Workflow(
                 SetupUV(python_version=MINIMUM_PYTHON),
                 SetupMPI(),
                 script(UV_SYNC),
+                script(
+                    'uv run --no-sync --project python/laddu python scripts/python_stubs.py --check --profile release'
+                ),
                 script(DEVELOP),
                 script('uv run --no-sync --project python/laddu ruff check . --exclude=.yamloom.py'),
-                script('uv run --no-sync --project python/laddu ty check python docs crates/laddu/examples'),
+                script(
+                    'uv run --no-sync --project python/laddu ty check python docs crates/laddu/examples crates/laddu/stubs'
+                ),
                 script('uv run --no-sync --project python/laddu python -m pytest python/tests'),
                 script('uv pip install --python python/laddu/.venv/bin/python -r docs/requirements.txt'),
                 script(

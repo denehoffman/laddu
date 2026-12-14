@@ -26,17 +26,21 @@ require-python: sync-python
 require-docs: require-python
     @uv run --no-sync --project "{{python_project}}" python -c 'import autoapi, myst_parser, sphinx' 2>/dev/null || { echo "the documentation dependencies are missing; run: just docs-install" >&2; exit 1; }
 
+# Refresh shared type information from the Rust bindings.
+python-stubs profile="dev": sync-python
+    uv run --no-sync --project "{{python_project}}" python scripts/python_stubs.py --profile "{{profile}}"
+
 # Install/update the main laddu extension in the uv project environment.
-python-dev: sync-python
-    cd "{{python_project}}" && VIRTUAL_ENV="{{python_venv}}" UV_PYTHON="{{python_venv}}/bin/python" "{{python_venv}}/bin/maturin" develop --manifest-path Cargo.toml --release --generate-stubs
+python-dev: (python-stubs "release")
+    cd "{{python_project}}" && VIRTUAL_ENV="{{python_venv}}" UV_PYTHON="{{python_venv}}/bin/python" "{{python_venv}}/bin/maturin" develop --manifest-path Cargo.toml --release
 
 # Install a fast-to-build debug extension in the uv project environment.
-python-dev-debug: sync-python
-    cd "{{python_project}}" && VIRTUAL_ENV="{{python_venv}}" UV_PYTHON="{{python_venv}}/bin/python" "{{python_venv}}/bin/maturin" develop --manifest-path Cargo.toml --generate-stubs
+python-dev-debug: python-stubs
+    cd "{{python_project}}" && VIRTUAL_ENV="{{python_venv}}" UV_PYTHON="{{python_venv}}/bin/python" "{{python_venv}}/bin/maturin" develop --manifest-path Cargo.toml
 
 # Build the extension and verify its generated type information.
 check-python-types: python-dev-debug
-    uv run --no-sync --project "{{python_project}}" ty check python docs crates/laddu/examples
+    uv run --no-sync --project "{{python_project}}" ty check python docs crates/laddu/examples crates/laddu/stubs
 
 # Run the Python binding smoke and concurrency tests.
 test-python: python-dev-debug
@@ -45,25 +49,26 @@ test-python: python-dev-debug
 # Build and test under free-threaded CPython 3.14 without re-enabling the GIL.
 test-python-free-threaded:
     env -u VIRTUAL_ENV -u PYO3_PYTHON -u PYTHONPATH -u _PYTHON_HOST_PLATFORM -u _PYTHON_SYSCONFIGDATA_NAME UV_PROJECT_ENVIRONMENT="{{python_free_threaded_venv}}" UV_PYTHON=3.14t uv sync --frozen --inexact --no-install-project --project "{{python_project}}"
-    cd "{{python_project}}" && env -u PYO3_PYTHON -u PYTHONPATH -u _PYTHON_HOST_PLATFORM -u _PYTHON_SYSCONFIGDATA_NAME VIRTUAL_ENV="{{python_free_threaded_venv}}" UV_PYTHON="{{python_free_threaded_venv}}/bin/python" "{{python_free_threaded_venv}}/bin/maturin" develop --manifest-path Cargo.toml --release --generate-stubs
+    env -u VIRTUAL_ENV -u PYO3_PYTHON -u PYTHONPATH -u _PYTHON_HOST_PLATFORM -u _PYTHON_SYSCONFIGDATA_NAME UV_PROJECT_ENVIRONMENT="{{python_free_threaded_venv}}" UV_PYTHON="{{python_free_threaded_venv}}/bin/python" uv run --no-sync --project "{{python_project}}" python scripts/python_stubs.py --profile release
+    cd "{{python_project}}" && env -u PYO3_PYTHON -u PYTHONPATH -u _PYTHON_HOST_PLATFORM -u _PYTHON_SYSCONFIGDATA_NAME VIRTUAL_ENV="{{python_free_threaded_venv}}" UV_PYTHON="{{python_free_threaded_venv}}/bin/python" "{{python_free_threaded_venv}}/bin/maturin" develop --manifest-path Cargo.toml --release
     env -u VIRTUAL_ENV -u PYO3_PYTHON -u PYTHONPATH -u _PYTHON_HOST_PLATFORM -u _PYTHON_SYSCONFIGDATA_NAME UV_PROJECT_ENVIRONMENT="{{python_free_threaded_venv}}" UV_PYTHON="{{python_free_threaded_venv}}/bin/python" uv run --no-sync --project "{{python_project}}" python -m pytest python/tests
 
 # Install/update the standalone local extension.
-python-local: sync-python
-    cd "{{python_local_project}}" && VIRTUAL_ENV="{{python_venv}}" UV_PYTHON="{{python_venv}}/bin/python" "{{python_venv}}/bin/maturin" develop --manifest-path Cargo.toml --release --generate-stubs
+python-local: (python-stubs "release")
+    cd "{{python_local_project}}" && VIRTUAL_ENV="{{python_venv}}" UV_PYTHON="{{python_venv}}/bin/python" "{{python_venv}}/bin/maturin" develop --manifest-path Cargo.toml --release
 
 # Install/update the standalone MPI extension.
-python-mpi: sync-python
-    cd "{{python_mpi_project}}" && VIRTUAL_ENV="{{python_venv}}" UV_PYTHON="{{python_venv}}/bin/python" "{{python_venv}}/bin/maturin" develop --manifest-path Cargo.toml --release --generate-stubs
+python-mpi: (python-stubs "release")
+    cd "{{python_mpi_project}}" && VIRTUAL_ENV="{{python_venv}}" UV_PYTHON="{{python_venv}}/bin/python" "{{python_venv}}/bin/maturin" develop --manifest-path Cargo.toml --release
 
 # Install all three Python distributions.
 python-all: python-dev python-local python-mpi
 
 # Build release wheels for all three Python distributions.
-wheels: sync-python
-    uv build --wheel --config-setting maturin.build-args=--generate-stubs python/laddu
-    uv build --wheel --config-setting maturin.build-args=--generate-stubs python/laddu-local
-    uv build --wheel --config-setting maturin.build-args=--generate-stubs python/laddu-mpi
+wheels: (python-stubs "release")
+    uv build --wheel python/laddu
+    uv build --wheel python/laddu-local
+    uv build --wheel python/laddu-mpi
 
 # Build, install, and verify the primary, local, and MPI distribution artifacts.
 test-python-artifacts: wheels

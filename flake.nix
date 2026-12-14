@@ -71,7 +71,6 @@
               mkdir -p "$MPLCONFIGDIR"
 
               export UV_PROJECT_ENVIRONMENT="$PWD/.venv"
-              export MATURIN_PEP517_ARGS="--generate-stubs"
               UV_PYTHON="${python}/bin/python" uv sync --frozen --inexact --no-install-project --project "$PWD/python/laddu"
 
               export VIRTUAL_ENV="$UV_PROJECT_ENVIRONMENT"

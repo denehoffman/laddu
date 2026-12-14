@@ -72,14 +72,14 @@ def assert_distribution_contents(distribution: str, module: ModuleType) -> None:
     if not any(module_leaf in path.name and path.name.endswith(native_suffixes) for path in files):
         message = f'{distribution} does not contain the native module {module.__name__}'
         raise AssertionError(message)
-    if not any(path.name == '__init__.pyi' and path.parts[0] == module_leaf for path in files):
-        message = f'{distribution} does not contain {module_leaf}/__init__.pyi'
-        raise AssertionError(message)
+    shared = Path(__file__).resolve().parents[2] / 'crates/laddu/stubs'
+    installed = {path.name: path for path in files if path.parts[:-1] == (module_leaf,)}
+    for stub in (*shared.glob('*.pyi'), shared / 'py.typed'):
+        if stub.name not in installed or installed[stub.name].read_binary() != stub.read_bytes():
+            message = f'{distribution} has missing or stale type information in {module_leaf}/{stub.name}'
+            raise AssertionError(message)
 
-    particle_stub = next((path for path in files if path.parts == (module_leaf, 'particles.pyi')), None)
-    if particle_stub is None:
-        message = f'{distribution} does not contain {module_leaf}/particles.pyi'
-        raise AssertionError(message)
+    particle_stub = installed['particles.pyi']
     declarations = set(
         re.findall(r'^([A-Z][A-Z0-9_]*): Final\[Particle\]$', particle_stub.read_text(encoding='utf-8'), re.MULTILINE)
     )
