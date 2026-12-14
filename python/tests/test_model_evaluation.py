@@ -8,6 +8,20 @@ import numpy as np
 
 
 class ModelEvaluationTests(unittest.TestCase):
+    def test_tensor_barrier_through_threshold(self) -> None:
+        momentum = np.array([-0.1, 0.0, 0.1])
+        data = ld.Dataset.from_arrays(p4s={}, scalars={'q': momentum})
+        q = ld.scalar('q')
+        q_r = ld.parameter('q_r', initial=0.25)
+        tensor = ld.blatt_weisskopf_custom(q, l=1, kind=ld.BarrierKind.TENSOR, q_r=q_r)
+        full = ld.blatt_weisskopf_custom(q, l=1, kind=ld.BarrierKind.FULL, q_r=q_r)
+        execution = ld.Execution(backend='cpu', precision='f64')
+        values, gradients = ld.Model(tensor).value_and_gradient(data, execution=execution)
+        expected = np.sqrt(2 / (0.25**2 + momentum**2))
+        np.testing.assert_allclose(values, expected)
+        np.testing.assert_allclose(gradients[:, 0], -0.25 * expected / (0.25**2 + momentum**2))
+        np.testing.assert_allclose(ld.Model(full).evaluate(data, execution=execution), momentum * expected)
+
     def test_k_matrix_matches_physical_sheet_across_channel_threshold(self) -> None:
         daughter = np.array([0.13957, 0.49368])
         threshold = 2.0 * daughter[1]

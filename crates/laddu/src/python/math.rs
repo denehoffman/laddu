@@ -267,7 +267,7 @@ pub fn chew_mandelstam(
 
 #[pyfunction]
 #[pyo3(signature = (
-    q: "Expr | float",
+    q: "Expr | complex",
     *,
     l: "L | float | fractions.Fraction",
     kind
@@ -276,8 +276,9 @@ pub fn chew_mandelstam(
 ///
 /// Parameters
 /// ----------
-/// q : Expr or float
-///     Breakup momentum.
+/// q : Expr or complex
+///     Breakup momentum. The full factor preserves the phase of the explicit
+///     momentum power. The tensor factor stays finite at zero momentum.
 /// l : L, float, or fractions.Fraction
 ///     Nonnegative integer-valued orbital angular momentum.
 /// kind : BarrierKind
@@ -302,7 +303,7 @@ pub fn blatt_weisskopf(q: &Bound<'_, PyAny>, l: PyL, kind: &PyBarrierKind) -> Py
 
 #[pyfunction]
 #[pyo3(signature = (
-    q: "Expr | float",
+    q: "Expr | complex",
     *,
     l: "L | float | fractions.Fraction",
     kind,
@@ -312,8 +313,9 @@ pub fn blatt_weisskopf(q: &Bound<'_, PyAny>, l: PyL, kind: &PyBarrierKind) -> Py
 ///
 /// Parameters
 /// ----------
-/// q : Expr or float
-///     Breakup momentum.
+/// q : Expr or complex
+///     Breakup momentum. The full factor preserves the phase of the explicit
+///     momentum power. The tensor factor stays finite at zero momentum.
 /// l : L, float, or fractions.Fraction
 ///     Nonnegative integer-valued orbital angular momentum.
 /// kind : BarrierKind
@@ -325,7 +327,7 @@ pub fn blatt_weisskopf(q: &Bound<'_, PyAny>, l: PyL, kind: &PyBarrierKind) -> Py
 /// Returns
 /// -------
 /// Expr
-///     Real symbolic barrier factor.
+///     Symbolic barrier factor with the specified reference momentum.
 ///
 /// Raises
 /// ------
