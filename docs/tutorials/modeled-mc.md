@@ -114,6 +114,102 @@ its own optional background. The pole-space solve can certify an interval
 crossing a bare pole when it verifies the coupled system there. For the angular
 and polarization factors of such a model see {doc}`polarized-photoproduction`.
 
+(certified-spectrum)=
+## Generate an interfering mass spectrum
+
+Consider $\gamma p\to Xp$ followed by $X\to K_S K_S$. Two scalar
+resonances interfere with a constant continuum. A small incoherent floor
+keeps the intensity positive even where the amplitudes cancel.
+
+```{figure} figures/mass-spectrum.png
+:alt: Generated kaon-pair masses cluster around 1.5 GeV. The bounded fit follows the data, while a second local solution places a peak near 1.83 GeV.
+
+The points are 180 unweighted events. The curves include the mass dependence
+of the production and decay phase space and are normalized to the event count.
+The orange curve shows a competing fit to the same events.
+```
+
+The example keeps the second resonance fixed and fits the first mass.
+Here `mass` is the first resonance mass and `mass_squared` is the event's
+$K_S K_S$ invariant mass squared. Start at the repository root so you can
+reuse the example's channel constructor. The rest of the model is here.
+
+```python
+import laddu as ld
+import numpy as np
+from python.examples.certified_amplitude_fit import build_generator
+```
+
+```{literalinclude} ../../python/examples/certified_amplitude_fit.py
+:language: python
+:start-at: WIDTH = 0.082
+:end-at: SECOND_COUPLING =
+```
+
+```{literalinclude} ../../python/examples/certified_amplitude_fit.py
+:language: python
+:start-at: def build_model(
+:end-before: def export_search_fixtures(
+```
+
+The generator writes the four-momentum of `X`. Its invariant mass squared
+supplies the model input for generation and fitting. Give the fit a range
+of starting masses and pass the true mass only to the generator.
+
+```python
+generator = build_generator()
+s = ld.Vec4.event("X").m2()
+limits = (1.21, 1.90)
+mass = ld.parameter("mass", initial=limits, bounds=limits, unit="GeV")
+model = build_model(s, mass)
+data, report = generator.unweighted(
+    180, model=model, parameters={"mass": 1.505},
+    proven_envelope=True, max_proposals=100_000, seed=228,
+)
+print(report.envelope, report.maximum_weight, report.acceptance_rate)
+```
+
+In the seeded run, 523 proposals yielded 180 events, about 34% acceptance.
+The largest sampled weight was about 0.001696. The proof gave an upper
+bound of about 0.001698, including unsampled configurations. These values
+refer to the **full proposal weight**, including the phase-space correction.
+
+To overlay a prediction, use the same observable and bin edges on both
+samples. Here a larger weighted sample estimates the spectrum at the input
+mass. Its weights already include phase space and intensity. Divide by
+their sum and scale to the size of the unweighted sample.
+
+```python
+import matplotlib.pyplot as plt
+
+mass_x = s.sqrt()
+edges = np.linspace(1.14, 1.96, 26)
+observed = data.histogram(mass_x, bin_edges=edges)
+predicted, _ = generator.weighted(25_000, model=model, parameters={"mass": 1.505}, seed=312)
+h = predicted.histogram(mass_x, bin_edges=edges)
+expected = np.asarray(h.counts) * len(data) / sum(h.counts)
+
+fig, ax = plt.subplots()
+ax.errorbar(observed.bin_centers, observed.counts, yerr=observed.errors, fmt="o", label="Data")
+ax.stairs(expected, edges, label="Weighted prediction")
+ax.set(xlabel="Pair mass (GeV)", ylabel="Events per bin")
+ax.legend()
+plt.show()
+```
+
+The script uses the analytic mass dependence of three-body phase space
+for smooth curves. The weighted overlay also works when the phase-space
+integral is difficult to write down.
+
+```sh
+uv run python/examples/certified_amplitude_fit.py
+```
+
+The script constructs the channel and generator and produces
+an independent weighted sample for normalization. Continue to
+{ref}`the likelihood scan <certified-fit-study>` to see why two very different
+fits can both report convergence.
+
 ## Generated, accepted, and observed samples
 
 Keep these roles distinct:

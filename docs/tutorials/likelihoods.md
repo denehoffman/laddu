@@ -4,6 +4,17 @@ Likelihood choice determines which information the fit uses. The model and
 datasets may be identical while the objective assigns a different role to the
 overall event rate.
 
+## Start from the observations
+
+| One row describes | What the model predicts | Choose |
+| --- | --- | --- |
+| A measurement with a known standard deviation | Its expected value | `GaussianNLL` in {doc}`first-fit` |
+| An individual event in a sample of given size | An intensity whose shape matters | `NLL` in {doc}`angular-fit` |
+| An event in a counting experiment with known exposure | An intensity whose integral predicts the observed count | `ExtendedNLL` in {doc}`cross-sections` |
+
+Drawing an event histogram does not require switching likelihoods. If you
+still have the event rows, fit them and use the histogram for display.
+
 All built-in likelihood objectives use $Q=-2\ln\mathcal L$. The existing
 `nll`, `value`, and `value_and_gradient` APIs retain their names and return this
 convention, as do fit objectives and stochastic evaluations. Values and gradients
@@ -119,6 +130,9 @@ the auxiliary observation. It contributes to the data objective for AIC and BIC
 and adds one observation to the BIC count. Compare scores using the same data
 and uncertainties. Event bootstraps hold auxiliary measurements fixed.
 
+For a worked example, {doc}`width-profile` uses a separate detector
+calibration to resolve two parameters that give the same signal shape.
+
 ## Combine event data and bins with error bars
 
 Use `GaussianNLL` for binned measurements with independent, fixed standard
@@ -131,7 +145,6 @@ returns the integral. The term evaluates the prediction at the inputs supplied.
 
 ```python
 bins = ld.Dataset.from_arrays(
-    p4s={},
     scalars={"center": bin_centers, "observed": bin_values, "sigma": bin_errors},
 )
 offset = ld.parameter("offset", initial=0.0)

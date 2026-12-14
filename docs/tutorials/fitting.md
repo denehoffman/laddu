@@ -1,5 +1,9 @@
 # Fitting a model to unbinned event data
 
+For a first fit, use {doc}`first-fit` if you have measured values with
+error bars or {doc}`angular-fit` if you have individual events. The latter
+shows how to turn the projection weights below into an overlay on data.
+
 This example defines its model and datasets in place. The small arrays make the
 workflow runnable; replace them with measured data and detector-selected MC
 for an analysis.
@@ -13,7 +17,7 @@ import numpy as np
 def events(masses):
     masses = np.asarray(masses, dtype=float)
     return ld.Dataset.from_arrays(
-        p4s={}, scalars={"mass": masses}, weights=np.ones(len(masses))
+        scalars={"mass": masses}, weights=np.ones(len(masses))
     )
 
 data = events([1.12, 1.24, 1.39, 1.53, 1.67, 1.83])
@@ -74,6 +78,16 @@ optimizer computed them. They include the factor of two appropriate to the
 $-2\ln\mathcal L$ Hessian; the unchanged ganesh summary at
 `raw` contains ganesh's inverse-Hessian covariance.
 
+Use `fit.named_errors` for standard errors by name and `fit.correlation`
+for the full correlation matrix. Both are `None` without a covariance.
+`fit.values_for(names)`, `fit.covariance_for(names)` and
+`fit.correlation_for(names)` return NumPy arrays in the requested order,
+even for a subset of a simultaneous fit. The two matrix methods raise
+`ValueError` when no covariance is available. The correlation of a
+zero-variance coordinate is undefined (`NaN`). See {doc}`wave-stability`
+for a covariance ellipse and {doc}`width-profile` for a scan that
+refits the other parameters with `likelihood.profile`.
+
 `aic` and `bic` use $Q_\mathrm{data} + 2k$ and $Q_\mathrm{data} + k\ln n$,
 respectively. Here $Q_\mathrm{data}$ is the data likelihood in $-2\ln\mathcal L$
 units at the fitted parameters, $k$ is the number of free parameters, and $n$
@@ -113,6 +127,11 @@ Algorithm settings pass through, including custom line searches, simplex
 initialization, population sizes, and error estimation modes. `seed` controls
 randomized minimizers. Levenberg–Marquardt returns a `LeastSquaresResult`.
 Certified fits return a `BoundedFitResult`. The other optimizers return a `FitResult`.
+Python type checkers infer the result from `config`, so you can use fields like
+`fit.named_parameters` or `proof.viable_boxes` directly. If you choose between
+these configurations at runtime, narrow the result before using fields specific
+to one optimizer.
+
 `max_evaluations` caps likelihood calls during the run. Use `fit.stop_reason`
 and `fit.completed_steps` to inspect termination. Rank-deficient fits can
 still return fitted values, with unresolved directions in `raw`.
@@ -222,18 +241,103 @@ If `fit(bounds=...)` is supplied, it takes precedence over the bounds in
 `BoundedFitConfig`. `ld.ganesh.CertifiedConfig` is the portable ganesh
 configuration for ordered boxes and downstream interval objectives.
 
-### Run the certified amplitude example
+(certified-fit-study)=
+### Did the local fit miss a better minimum?
 
-Run this command from the laddu checkout with a Rust toolchain installed.
+In {ref}`the two-resonance example <certified-spectrum>` the first
+L-BFGS-B run starts at 1.228 GeV and reports convergence at the upper
+bound, 1.900 GeV. Another start reaches 1.495 GeV and lowers
+$-2\ln\mathcal L$ by about 43. Both fits used the same data and bounds.
+
+```{figure} figures/fit-landscape.png
+:alt: The lowest basin is near 1.495 GeV. Twenty local optimizations end in several distinct basins or at the upper boundary. The zoom shows the certified objective interval.
+
+The curve is measured relative to the lowest objective reached by the
+restarts. Each row below connects a starting mass to its final mass.
+Crosses mark runs that stopped without reporting convergence.
+```
+
+Ten of the twenty endpoints landed within 1 MeV of the bounded fit.
+Two of those runs stopped without reporting convergence. Conversely,
+the local solution near 1.829 GeV passed its stopping test but finished
+about 39 objective units above the best restart.
+
+Use `fit_restarts` to find candidates and a bounded fit to check the
+whole mass range. Both calls below inherit the same $[1.21,1.90]$ GeV
+support from the model. Continue with `generator`, `model`, and the 180
+events in `data` from {ref}`the generation step <certified-spectrum>`.
+Generate one independent sample for normalization and reuse it for all fits.
+
+```python
+accepted_mc, _ = generator.weighted(384, seed=388)
+likelihood = ld.Likelihood([ld.NLL(model, data=data, accepted_mc=accepted_mc)])
+restarts = likelihood.fit_restarts(
+    20, config=ld.ganesh.LBFGSBConfig(error_mode="skip"),
+    seed=83, terminators=[ld.ganesh.MaxSteps(120)],
+)
+proof = likelihood.fit(
+    config=ld.BoundedFitConfig(absolute_tolerance=0.35),
+    max_evaluations=16_000,
+)
+print(proof.stop_reason, proof.minimum, proof.gap)
+```
+
+The shaded strip in the upper-right panel bounds the **minimum objective value**
+over the full range. Its width is about 0.346 in this run. A point
+anywhere else could improve the bounded fit by at most that much.
+The gap measures optimization accuracy. It does not give a confidence
+interval for the mass or account for finite normalization statistics.
+
+Plot the objective directly by evaluating the same likelihood at a grid
+of trial masses. Subtract one common reference from the curve, the
+restart endpoints and the certified interval. The grid helps locate
+the basins. The bounded search supplies the guarantee between grid points.
+
+```python
+import matplotlib.pyplot as plt
+import numpy as np
+
+reference = min(run.objective for run in restarts)
+grid = np.linspace(1.21, 1.90, 501)
+delta = [likelihood.value({"mass": m}) - reference for m in grid]
+fig, ax = plt.subplots()
+ax.plot(grid, delta)
+for run in restarts:
+    ax.scatter(run.named_parameters["mass"], run.objective - reference,
+               marker="o" if run.converged else "x", color="tab:orange")
+if proof.minimum is not None:
+    low, high = proof.minimum
+    ax.axhspan(low - reference, high - reference, color="teal", alpha=0.2)
+ax.set(xlabel="Resonance mass (GeV)", ylabel="Objective above best restart")
+plt.show()
+```
+
+For a closer look at the gap, set `ax.set(xlim=(1.475, 1.515), ylim=(-0.5, 6))`
+before `plt.show()`.
+
+### What does a tighter bound cost?
+
+Run the seeded example twice from the repository root. The first command
+writes the spectrum, likelihood scan, and `summary.json` under
+`target/python-certified-amplitude-fit`. The second changes only the
+requested gap and the output directory.
 
 ```sh
 uv run python/examples/certified_amplitude_fit.py
+uv run python/examples/certified_amplitude_fit.py --absolute-tolerance 0.05 --output target/tighter
 ```
 
-The script declares its dependencies inline and builds laddu from this checkout.
-It generates its own pseudo-data, compares L-BFGS-B restarts with a certified
-bounded fit, and writes a mass spectrum, likelihood landscape, and JSON summary
-under `target/python-certified-amplitude-fit`.
+Compare `global_fit` in the two summaries. Here is one run.
+
+| Requested gap | Achieved gap | Box evaluations | Fitted mass (GeV) |
+| ---: | ---: | ---: | ---: |
+| 0.35 | 0.34562 | 911 | 1.494840 |
+| 0.05 | 0.04983 | 2,365 | 1.494845 |
+
+The tighter search evaluated about 2.6 times as many boxes and moved the
+mass by less than 0.01 MeV. The extra work tightened the guarantee on
+the objective. The additional digits show the change between runs and
+carry no implication of experimental precision.
 
 ### Configure callbacks and parameter metadata
 
@@ -286,7 +390,7 @@ fit = likelihood.fit(
 `fit_restarts` and `bootstrap_fit` accept the same configurations, observers,
 and callback/metadata controls and forward them to every fit.
 
-### Stochastic Adam and ensemble sampling
+### Stochastic Adam
 
 Set `batch_fraction` on `fit` to select stochastic Adam. Omitting `config`
 in this mode uses Adam's defaults. The fit accepts Adam's terminators and
@@ -305,6 +409,29 @@ Value and gradient requests share an event batch at each update. A gradient
 consumes the cached evaluation so a subsequent update can sample a new batch
 even when parameters do not move. Equal seeds reproduce the batch sequence;
 `batch_fraction=1.0` uses full data.
+
+### Sample a posterior
+
+For a complete example, choose the question you want to answer.
+
+| Question | Start `likelihood.sample` with | Configure with |
+| --- | --- | --- |
+| {doc}`Does the chain move far enough? <hmc-diagnostics>` | A single parameter vector | `ld.ganesh.HMCConfig` |
+| {doc}`Can two phases give the same data? <phase-ambiguity>` | `ld.ganesh.AIESInit(walkers)` | `ld.ganesh.AIESConfig` |
+| {doc}`What will the next measurement look like? <posterior-prediction>` | `ld.ganesh.ESSInit(walkers)` | `ld.ganesh.ESSConfig` |
+
+Use `result.trace("linear")` to select a named parameter as a
+`(walkers, retained draws)` array. HMC has one walker. `result.chain`
+includes all parameters along a third axis. `result.acceptance_rates`
+gives each walker's accepted fraction. `result.mean_acceptance_rate`
+divides total accepted by total proposed, including warmup.
+
+`result.diagnostics(discard=0, thin=1)` computes autocorrelation times,
+effective sample sizes and classical split R-hat in parameter order.
+These settings apply to the stored draws. For a comparison across
+independent runs, use `ld.ganesh.independent_chain_diagnostics`.
+Walkers within one interacting ensemble are dependent. See
+{doc}`phase-ambiguity` for a diagnostic based on independent ensembles.
 
 `sample` accepts both `AIESInit`/`AIESConfig` and `ESSInit`/`ESSConfig`. The
 initialization type selects the sampler, and omitting the config selects that
@@ -350,6 +477,8 @@ provide the transform's Jacobian determinant. The upgraded sampler can produce
 different seeded trajectories. Rust callers can use the ganesh algorithms and
 run controls through `laddu::fit::ganesh`, including custom callbacks and
 checkpointing.
+
+### Change parameter definitions
 
 To change parameter definitions, make a new model and rebuild the likelihood:
 
@@ -466,6 +595,26 @@ artifact_with_draws = artifact.with_ensemble(bootstrap)
 section_with_draws = rate_likelihood.cross_section(
     "signal", generated_mc, luminosity, rate_fit.values, ensemble=bootstrap
 )
+```
+
+A bootstrap result is also an `ld.Ensemble`. Pass it straight to the fitted
+model to see how the entire curve moves under resampling. Each row is
+one refit evaluated on the same 101 masses. Plot the rows together to
+see which parts of the spectrum move in opposite directions.
+
+```python
+import matplotlib.pyplot as plt
+
+masses = np.linspace(1.0, 2.0, 101)
+points = events(masses)
+replicas = rate_model.evaluate(points, parameters=bootstrap, real=True)
+central = rate_model.evaluate(points, parameters=rate_fit.named_parameters, real=True)
+plt.plot(masses, replicas.T, color="teal", alpha=0.35)
+plt.plot(masses, central, color="black", label="Original fit")
+plt.xlabel("Mass (GeV)")
+plt.ylabel("Intensity")
+plt.legend()
+plt.show()
 ```
 
 Use more replicas in an analysis. Check fit termination, parameter boundaries,

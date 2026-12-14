@@ -11,20 +11,45 @@ hide-toc: true
   </div>
 </div>
 
-`laddu` brings the full analysis loop into one coherent interface: describe a reaction, compose a differentiable intensity, generate Monte Carlo, fit accepted data, and project the result. Models remain readable Python expressions while evaluation runs on parallel CPU, JIT-compiled CPU, WGPU, or MPI-backed execution.
+Use `laddu` to describe a reaction, build an amplitude, generate events
+and fit data. Start with a {doc}`mass spectrum <tutorials/first-plot>`, or
+{ref}`change the phase of a partial wave <angular-maps>` and watch the
+interference pattern rotate.
+
+```{figure} tutorials/figures/angular-map-90.png
+:alt: Two bright lobes on an angular map. A slice through the equator shows intensity versus azimuth.
+
+The same two-wave model gives the map and the line through its equator.
+Learn how to evaluate a model on a grid in {doc}`tutorials/expressions`.
+```
+
+::::{dropdown} Draw the equatorial curve in Python
+
+At the equator, $\cos\theta=0$. Each row supplies one azimuth.
+The coefficient `0.8j` sets a relative phase of $90^\circ$. Add
+the amplitudes before taking their squared magnitude.
 
 ```python
 import laddu as ld
+import matplotlib.pyplot as plt
+import numpy as np
 
-execution = ld.Execution("auto", precision="f64")
-likelihood = ld.Likelihood(
-    [ld.NLL(model, data=data, accepted_mc=accepted_mc, name="signal")],
-    execution=execution,
-)
-fit = likelihood.fit(
-    terminators=[ld.ganesh.MaxSteps(500)],
-)
+degrees = np.linspace(-180, 180, 361)
+directions = ld.Dataset.from_arrays(scalars={"phi": np.deg2rad(degrees)})
+phi = ld.scalar("phi")
+s = ld.spherical_harmonic(0, 0, costheta=0.0, phi=phi)
+d = ld.spherical_harmonic(2, 2, costheta=0.0, phi=phi)
+model = ld.Model((s + 0.8j * d).norm_sqr())
+
+fig, ax = plt.subplots()
+ax.plot(degrees, model.evaluate(directions, real=True))
+ax.set(xlabel="Azimuth (degrees)", ylabel="Intensity")
+plt.show()
 ```
+
+Replace `0.8j` with `0.8` and rerun from `model = ...`. The bright
+regions move back to zero and $180^\circ$.
+::::
 
 ::::{grid} 1 2 2 3
 :gutter: 3
@@ -32,7 +57,7 @@ fit = likelihood.fit(
 :::{grid-item-card} Learn the workflow
 :link: tutorials/index
 :link-type: doc
-Start with arrays or files, generate samples, build a likelihood, and perform a fit.
+Choose a runnable example and follow the data from arrays to a finished plot.
 :::
 
 :::{grid-item-card} Build physical models
@@ -47,6 +72,20 @@ Combine topology, helicity amplitudes, line shapes, polarization, and coherent s
 Choose precision, automatic differentiation, CPU/JIT/GPU execution, and MPI partitioning.
 :::
 ::::
+
+## Worked examples
+
+{ref}`Check an analysis <analysis-checks>` with residual maps,
+mass-slice fits, detector comparisons and profile likelihoods.
+
+Try {ref}`five tests of a model or fit <model-tests>`, or
+{ref}`learn MCMC <mcmc-studies>` by finding two phases that predict
+the same angular distribution.
+
+{ref}`Follow an amplitude through a bare pole <pole-scan>`,
+{ref}`check a photon density matrix <polarization-bounds>`, or
+{ref}`compare twenty local fits with a global bound <certified-fit-study>`.
+Each {ref}`illustrated study <illustrated-studies>` includes a runnable Python example.
 
 ## Why `laddu`?
 

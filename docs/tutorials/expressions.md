@@ -4,6 +4,94 @@
 graph; a {py:class}`laddu.Model` evaluates it at parameter values, with a dataset
 when the expression needs event inputs.
 
+(angular-maps)=
+## Rotate an interference pattern
+
+Change **one parameter** and watch where the bright regions move. The
+two terms are an isotropic $S$ wave and a $D$ wave with magnetic
+projection $m=2$. The maps cover the full sphere. Each line plot cuts
+through the equator.
+
+::::{tab-set}
+:::{tab-item} Phase 0°
+![Angular maxima at azimuths zero and 180 degrees.](figures/angular-map-0.png)
+
+At zero relative phase, the waves add constructively at $\phi=0$.
+:::
+:::{tab-item} Phase 90°
+![The two maxima move to minus 45 and 135 degrees.](figures/angular-map-90.png)
+
+A $90^\circ$ change in phase rotates the pattern by $-45^\circ$.
+:::
+:::{tab-item} Phase 180°
+![Maxima at plus and minus 90 degrees, with a dip at zero.](figures/angular-map-180.png)
+
+The peak at $\phi=0$ has become a dip. Each wave's own intensity is unchanged.
+:::
+::::
+
+For $Y_2^2\propto\sin^2\theta\,e^{2i\phi}$, the interference in
+$|Y_0^0+0.8e^{i\delta}Y_2^2|^2$ is proportional to
+$\sin^2\theta\cos(2\phi+\delta)$. This explains the factor of two.
+Adding the two intensities separately drops that term, giving the dashed line.
+
+Run `uv run python/examples/angular_maps.py` from the repository root to
+write all three maps to `target/angular-maps/`. To draw a map at a phase
+of your choice, start by laying out directions uniformly in
+$\phi$ and $\mu=\cos\theta$. Each cell then spans the same solid angle.
+
+```python
+import laddu as ld
+import matplotlib.pyplot as plt
+import numpy as np
+```
+
+```{literalinclude} ../../python/examples/angular_maps.py
+:language: python
+:start-at: phi_edges =
+:end-at: angles = ld.Dataset
+:dedent: 4
+```
+
+Each direction is one row. `ld.scalar` reads a coordinate from that row.
+`ld.parameter` names a value shared by every row. `ld.cis(phase)`
+constructs the complex phase $e^{i\delta}$.
+
+```{literalinclude} ../../python/examples/angular_maps.py
+:language: python
+:start-at: cosine =
+:end-at: middle =
+:dedent: 4
+```
+
+The event arrays were flattened with `ravel()`. Reshape the returned
+intensities in that same order and pass them to Matplotlib. The Mollweide
+projection takes longitude and latitude in radians. Latitude here is
+$\arcsin(\mu)$.
+
+```python
+angle = np.deg2rad(90)
+values = model.evaluate(angles, parameters={"phase": angle}, real=True)
+intensity = values.reshape(phi_grid.shape)
+
+fig = plt.figure(figsize=(10, 4), layout="constrained")
+sky = fig.add_subplot(121, projection="mollweide")
+mesh = sky.pcolormesh(phi_edges, np.arcsin(mu_edges), intensity, vmin=0, vmax=0.35)
+fig.colorbar(mesh, ax=sky, orientation="horizontal")
+cut = fig.add_subplot(122)
+cut.plot(np.rad2deg(azimuth), intensity[middle], label="Coherent")
+cut.plot(np.rad2deg(azimuth), baseline[middle], "--", label="Incoherent")
+cut.set(xlabel="Azimuth (degrees)", ylabel="Intensity")
+cut.legend()
+plt.show()
+```
+
+**Try it.** Set the phase to $45^\circ$ and rerun only the last block.
+The peak moves to $-22.5^\circ$. Check `4 * np.pi * intensity.mean()`.
+The integral stays near $1+0.8^2=1.64$ because the two spherical harmonics
+are orthogonal. A detector with incomplete angular coverage can change
+that cancellation. See {doc}`angular-fit` for how acceptance enters a fit.
+
 ## Check values and gradients
 
 Use {py:meth}`laddu.Model.evaluate` for a value and
@@ -46,6 +134,15 @@ onto their real components; this does not compute their magnitudes. With no
 free parameters, gradients have shape `(0,)` without a dataset or
 `(n_events, 0)` with one. A supplied one-event dataset always retains its event
 dimension.
+
+To evaluate many parameter vectors, pass an `ld.Ensemble` to
+`model.evaluate(..., parameters=ensemble)`. The result has shape
+`(n_draws, n_events)` or `(n_draws,)` for a model without event inputs.
+Each draw must provide all free parameters by name. Extra columns from
+a joint fit are ignored. The dataset is read once, and the result holds
+every draw and event in memory. See {doc}`posterior-prediction`.
+For a first-order error band on a real observable, use
+`model.evaluate_with_uncertainty(points, fit=fit)` as in {doc}`first-fit`.
 
 ### Inspect and update parameter definitions
 
