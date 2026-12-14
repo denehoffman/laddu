@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use num::complex::Complex64;
-use numpy::{PyUntypedArray, PyUntypedArrayMethods};
+use numpy::{PyArrayDescr, PyArrayDescrMethods, PyUntypedArray, PyUntypedArrayMethods};
 use pyo3::{
     class::basic::CompareOp,
     exceptions::{PyIndexError, PyTypeError, PyValueError},
@@ -98,7 +98,16 @@ pub fn extract_expr(value: &Bound<'_, PyAny>) -> PyResult<Expr> {
     if let Ok(expression) = value.extract::<PyRef<'_, PyExpr>>() {
         return Ok(expression.inner.clone());
     }
-    if let Ok(value) = value.extract::<f64>() {
+    // NumPy complex scalars implement __float__, which discards the imaginary
+    // part. Keep real inputs as real nodes for real-only operations.
+    let complex_dtype = value
+        .getattr(pyo3::intern!(value.py(), "dtype"))
+        .is_ok_and(|dtype| {
+            dtype
+                .cast::<PyArrayDescr>()
+                .is_ok_and(|dtype| dtype.kind() == b'c')
+        });
+    if !complex_dtype && let Ok(value) = value.extract::<f64>() {
         return Ok(Expr::from(value));
     }
     if let Ok(value) = value.extract::<Complex64>() {
@@ -937,13 +946,6 @@ fn extract_complex_initial(
     let Some(value) = value else {
         return Ok((None, None));
     };
-    if let Ok(value) = value.extract::<f64>() {
-        let (first, second) = coordinates.components(Complex64::new(value, 0.0));
-        return Ok((
-            Some(ComplexParameterInitial::Value(first)),
-            Some(ComplexParameterInitial::Value(second)),
-        ));
-    }
     if let Ok(value) = value.extract::<Complex64>() {
         let (first, second) = coordinates.components(value);
         return Ok((
@@ -988,10 +990,6 @@ fn extract_complex_fixed(
     let Some(value) = value else {
         return Ok((None, None));
     };
-    if let Ok(value) = value.extract::<f64>() {
-        let (first, second) = coordinates.components(Complex64::new(value, 0.0));
-        return Ok((Some(first), Some(second)));
-    }
     if let Ok(value) = value.extract::<Complex64>() {
         let (first, second) = coordinates.components(value);
         return Ok((Some(first), Some(second)));

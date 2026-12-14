@@ -384,6 +384,12 @@ pub fn p_vector(
 /// If you serialize K and P separately, rebuild them from their inputs before
 /// calling this function.
 ///
+/// Both inputs may be named. Tagging ``p`` selects all of its production
+/// terms, including its background, while keeping rescattering fixed. To
+/// project individual terms, tag the production coefficients instead.
+/// Tagging ``k`` would expose bare poles when excluded and raises an error.
+/// Tag the result to select the whole amplitude.
+///
 /// Parameters
 /// ----------
 /// s : Expr or complex

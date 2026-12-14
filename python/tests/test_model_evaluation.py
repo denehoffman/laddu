@@ -1,6 +1,8 @@
 # ruff: noqa: PT027, S101
 
 import unittest
+import warnings
+from itertools import product
 from typing import Any, cast
 
 import laddu as ld
@@ -64,6 +66,59 @@ class ModelEvaluationTests(unittest.TestCase):
         for built in (model, ld.Model.from_json(model.to_json())):
             np.testing.assert_allclose(built.evaluate(data, execution=execution), expected, atol=1e-12)
         np.testing.assert_allclose(ld.Model(c1).evaluate(data, execution=execution), c[:, 1], atol=1e-12)
+
+    def test_numpy_complex_inputs_retain_both_components(self) -> None:
+        expected = 1.25 - 0.75j
+        for scalar in (np.complex64, np.complex128):
+            with self.subTest(scalar=scalar), warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter('always')
+                z = cast('Any', scalar(expected))
+                for expr in (
+                    ld.Expr(z),
+                    ld.vector([z])[0],
+                    ld.matrix([[z]])[0, 0],
+                    ld.cparameter('beta', initial=z),
+                    ld.cparameter('beta', fixed=z),
+                    ld.cparameter('beta', coordinates='polar', initial=z),
+                ):
+                    np.testing.assert_allclose(ld.Model(expr).evaluate(), expected, atol=1e-14)
+                assert not caught
+
+        for real in (2.0, np.float32(2.0), np.float64(2.0)):
+            np.testing.assert_allclose(ld.Model(ld.Expr(cast('Any', real)).sqrt()).evaluate(), np.sqrt(2.0))
+
+    def test_f_vector_projects_tagged_production_through_named_inputs(self) -> None:
+        s = ld.scalar('s')
+        masses = ld.vector([1.25])
+        g = ld.matrix([[0.3]])
+        barriers = ld.matrix([[1.0]])
+        c = ld.matrix([[-0.4j]])
+        data = ld.Dataset.from_arrays(p4s={}, scalars={'s': np.array([1.25**2, 2.0])})
+        beta = ld.vector([ld.parameter('beta', initial=0.8)]).tagged('coefficient')
+        for background, production_background in product((None, ld.matrix([[0.2]])), (None, ld.vector([0.1]))):
+            k = ld.k_matrix(s, pole_masses=masses, couplings=g, barriers=barriers, background=background)
+            p = ld.p_vector(
+                s, pole_masses=masses, production=beta, couplings=g, barriers=barriers, background=production_background
+            )
+            reference = ld.Model(ld.f_vector(s, pole_masses=masses, k=k, p=p, phase_space=c)[0])
+            expr = ld.f_vector(
+                s, pole_masses=masses, k=k.named('scattering'), p=p.tagged('source').named('production'), phase_space=c
+            )[0]
+            model = ld.Model(expr)
+            expected, gradient = reference.value_and_gradient(data)
+            assert np.isfinite(expected).all()
+            np.testing.assert_allclose(ld.Model(expr.project(['source'])).evaluate(data), expected)
+            np.testing.assert_allclose(ld.Model(expr.project(['coefficient'])).evaluate(data), 0.0, atol=1e-14)
+            for built in (model, ld.Model.from_json(model.to_json())):
+                selected = built.projection(['source'])
+                values, derivatives = selected.value_and_gradient(data)
+                np.testing.assert_allclose(values, expected)
+                np.testing.assert_allclose(derivatives, gradient)
+                np.testing.assert_allclose(built.projection([]).evaluate(data), 0.0, atol=1e-14)
+                np.testing.assert_allclose(built.projection(['coefficient']).evaluate(data), 0.0, atol=1e-14)
+
+            with self.assertRaisesRegex(ld.LadduError, 'tagged K matrix'):
+                ld.f_vector(s, pole_masses=masses, k=k.tagged('K'), p=p, phase_space=c)
 
     def test_f_vector_requires_matching_pole_factors(self) -> None:
         s = ld.scalar('s')

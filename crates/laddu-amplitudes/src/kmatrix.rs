@@ -268,6 +268,11 @@ fn pole_expression(
 /// to those constructors. The individual K and P expressions contain bare
 /// poles when evaluated on their own. This solve uses their finite factors.
 ///
+/// Both inputs may be named. A tag on P selects its complete production
+/// contribution, including its background. Tag individual production
+/// coefficients to project them separately. A tag on K would switch off
+/// rescattering and expose bare poles, so it is rejected.
+///
 /// # Errors
 ///
 /// Returns [`KMatrixError`] for incompatible shapes, unfactored expressions, or
@@ -279,25 +284,34 @@ pub fn f_vector(
     p: impl Into<Expr>,
     phase_space: impl Into<Expr>,
 ) -> KMatrixResult<Expr> {
-    let (s, pole_masses, k, p, phase_space) = (
+    let (s, pole_masses, k_expr, p_expr, phase_space) = (
         s.into(),
         pole_masses.into(),
         k.into(),
         p.into(),
         phase_space.into(),
     );
-    let k = k
+    let k = k_expr
         .constructor_data::<PoleFactors>()
         .filter(|k| k.production.is_none())
-        .ok_or(KMatrixError::InvalidPoleInputs("build k with k_matrix"))?;
+        .ok_or(KMatrixError::InvalidPoleInputs(
+            "build k with k_matrix and pass it directly, without arithmetic or serialization",
+        ))?;
+    if !k_expr.root_metadata().tags().is_empty() {
+        return Err(KMatrixError::InvalidPoleInputs(
+            "a tagged K matrix would switch off rescattering when excluded. Tag the production vector, production coefficients or final amplitude instead",
+        ));
+    }
     let Some(
         p @ PoleFactors {
             production: Some(production),
             ..
         },
-    ) = p.constructor_data()
+    ) = p_expr.constructor_data()
     else {
-        return Err(KMatrixError::InvalidPoleInputs("build p with p_vector"));
+        return Err(KMatrixError::InvalidPoleInputs(
+            "build p with p_vector and pass it directly, without arithmetic or serialization",
+        ));
     };
 
     if !same_source(&k.s, &s) || !same_source(&p.s, &s) {
@@ -324,8 +338,23 @@ pub fn f_vector(
         unreachable!("pole constructors build a channel-by-pole matrix");
     };
     validate_shape(&phase_space, channel_matrix(channels), "phase_space")?;
+    // The solve consumes the factors, so the P root itself is absent from F.
+    // Wrap each production input to keep its own tags nested under the P tags
+    // and leave the shared scattering factors untouched.
+    let tags = p_expr.root_metadata().tags();
+    let production_input = |input: &Expr, len: usize| {
+        if tags.is_empty() {
+            input.clone()
+        } else {
+            vector((0..len).map(|i| input.component(i))).tagged_with(tags.iter().cloned())
+        }
+    };
+    let production = production_input(production, poles);
     let k_background = k.background.as_ref();
-    let p_background = p.background.as_ref();
+    let p_background = p
+        .background
+        .as_ref()
+        .map(|bg| production_input(bg, channels));
     let detunings = vector((0..poles).map(|pole| pole_masses.component(pole).powi(2) - &s));
     let d = diag(&detunings)?;
     let gt_c = matmul(g.transpose()?, &phase_space);
@@ -335,10 +364,10 @@ pub fn f_vector(
         let channel_system = add_square_matrices(&eye(channels)?, &k_background_c, channels)?;
         let system = block(&[vec![channel_system, -1.0 * g], vec![gt_c, d]])?;
         let p_background = match p_background {
-            Some(p_background) => p_background.clone(),
+            Some(p_background) => p_background,
             None => zeros(ExprShape::Vector { len: channels })?,
         };
-        let solution = solve(system, concatenate(&[p_background, production.clone()], 0)?);
+        let solution = solve(system, concatenate(&[p_background, production], 0)?);
         return Ok(vector(
             (0..channels).map(|channel| solution.component(channel)),
         ));
@@ -348,7 +377,7 @@ pub fn f_vector(
     let system = add_square_matrices(&d, &matmul(&gt_c, g), poles)?;
     Ok(match p_background {
         Some(p_background) => {
-            let background_in_pole_space = matvec(gt_c, p_background);
+            let background_in_pole_space = matvec(gt_c, &p_background);
             let rhs =
                 vector((0..poles).map(|pole| {
                     production.component(pole) - background_in_pole_space.component(pole)

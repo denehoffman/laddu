@@ -1248,7 +1248,8 @@ impl Expr {
     }
 
     /// Attaches in-memory data for another expression constructor to consume.
-    /// Expression operations and serialization do not use this data.
+    /// Names and projection tags preserve this data. Rebuilding the expression
+    /// or serializing it discards the data.
     #[doc(hidden)]
     pub fn with_constructor_data<T: Any + Send + Sync>(mut self, data: T) -> Self {
         Arc::make_mut(&mut self.node).constructor_data = Some(Arc::new(data));
@@ -1261,19 +1262,24 @@ impl Expr {
         self.node.constructor_data.as_deref()?.downcast_ref()
     }
 
+    /// Returns the annotations on this expression without lowering its graph.
+    pub fn root_metadata(&self) -> &ExprMetadata {
+        &self.node.metadata
+    }
+
     /// Assigns a display name to the expression root.
-    pub fn named(self, name: impl Into<Arc<str>>) -> Self {
-        self.with_metadata(|metadata| metadata.name = Some(name.into()))
+    pub fn named(mut self, name: impl Into<Arc<str>>) -> Self {
+        Arc::make_mut(&mut self.node).metadata.name = Some(name.into());
+        self
     }
 
     /// Adds a tag to the expression root.
-    pub fn tagged(self, tag: impl Into<Arc<str>>) -> Self {
+    pub fn tagged(mut self, tag: impl Into<Arc<str>>) -> Self {
         let tag = tag.into();
-        self.with_metadata(|metadata| {
-            if !metadata.tags.iter().any(|existing| existing == &tag) {
-                metadata.tags.push(tag);
-            }
-        })
+        if !self.node.metadata.has_tag(&tag) {
+            Arc::make_mut(&mut self.node).metadata.tags.push(tag);
+        }
+        self
     }
 
     /// Adds each supplied tag to the expression root.
@@ -2514,6 +2520,26 @@ where
         &self.metadata
     }
 
+    fn zero_like(&mut self, kind: ValueKind) -> ExprNode {
+        let mut zero = || {
+            self.emit_anonymous(
+                ExprNode::RealConst(0.0),
+                ExprMetadata::new(ExprSourceKind::Const),
+            )
+        };
+        match kind {
+            ValueKind::Vector { len } => ExprNode::Vector {
+                elements: vec![zero(); len],
+            },
+            ValueKind::Matrix { rows, cols } => ExprNode::Matrix {
+                rows,
+                cols,
+                elements: vec![zero(); rows * cols],
+            },
+            ValueKind::Real | ValueKind::Complex => ExprNode::RealConst(0.0),
+        }
+    }
+
     /// Associates `key` with an already emitted node.
     ///
     /// This supports graph transforms that remove a source node by aliasing it
@@ -2674,6 +2700,7 @@ impl ExprGraph {
     pub fn project_tags<'a>(&self, tags: impl IntoIterator<Item = &'a str>) -> Self {
         let tags: Vec<_> = tags.into_iter().collect();
         let mut rebuild = ExprGraphRebuilder::with_capacity(self.nodes.len());
+        let mut semantics = Vec::new();
         let root_key = (self.root, false);
         let mut visited = HashSet::with_capacity(self.nodes.len());
         let mut stack = vec![(root_key, false)];
@@ -2685,7 +2712,12 @@ impl ExprGraph {
                     .iter()
                     .any(|tag| tags.contains(&tag.as_ref()));
                 let node = if !retain_all && !old_metadata.tags.is_empty() && !matches {
-                    ExprNode::RealConst(0.0)
+                    // A discarded tensor must keep its shape for the parent operation.
+                    // Infer shapes in source order, only as far as needed.
+                    while semantics.len() <= old.index() {
+                        semantics.push(self.nodes[semantics.len()].semantics(&semantics));
+                    }
+                    rebuild.zero_like(semantics[old.index()].value_kind)
                 } else {
                     let retain_children = retain_all || matches;
                     self.nodes[old.index()].map_children(|child| {
@@ -3305,6 +3337,29 @@ mod tests {
             panic!("root should be a vector");
         };
         assert!(elements.windows(2).all(|pair| pair[0] == pair[1]));
+    }
+
+    #[test]
+    fn graph_projection_preserves_excluded_tensor_shapes() {
+        let m = matrix([[1.0, 2.0], [3.0, 4.0]]);
+        let v = vector([1.0, 2.0]);
+        for tensor in [
+            m.clone(),
+            v.clone(),
+            matmul(&m, &m),
+            matvec(&m, &v),
+            solve(&m, &v),
+        ] {
+            let shape = tensor.shape().unwrap();
+            let graph = tensor.tagged("source").to_graph().project_tags(["other"]);
+            let projected = Expr::from_graph(graph).unwrap();
+            assert_eq!(projected.shape().unwrap(), shape);
+            let graph = projected.to_graph();
+            assert!(graph.nodes().iter().all(|node| matches!(
+                node,
+                ExprNode::RealConst(0.0) | ExprNode::Vector { .. } | ExprNode::Matrix { .. }
+            )));
+        }
     }
 
     #[test]
