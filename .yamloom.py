@@ -382,7 +382,8 @@ metrics_workflow = Workflow(
         ),
         'benchmarks': Job(
             name='CodSpeed benchmarks',
-            runs_on='ubuntu-latest',
+            # The CodSpeed simulation runner rejects Ubuntu 26.04.
+            runs_on='ubuntu-24.04',
             needs=['changes'],
             condition="needs.changes.outputs.metrics == 'true'",
             steps=[
