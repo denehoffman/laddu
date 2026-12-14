@@ -240,7 +240,43 @@ pub const BLATT_WEISSKOPF_MAX_L: usize = 8;
 /// Default Blatt-Weisskopf radius parameter $`q_R`$ in GeV.
 pub const QR_DEFAULT: f64 = 0.1973;
 
-/// Construct a Blatt-Weisskopf factor with an explicit radius parameter.
+// Coefficients of the monic D_l(z), in descending powers after the leading 1.
+// See https://compwa.github.io/report/029/ for the spherical Hankel construction.
+const BLATT_WEISSKOPF_COEFFICIENTS: [&[f64]; BLATT_WEISSKOPF_MAX_L + 1] = [
+    &[],
+    &[1.0],
+    &[3.0, 9.0],
+    &[6.0, 45.0, 225.0],
+    &[10.0, 135.0, 1_575.0, 11_025.0],
+    &[15.0, 315.0, 6_300.0, 99_225.0, 893_025.0],
+    &[21.0, 630.0, 18_900.0, 496_125.0, 9_823_275.0, 108_056_025.0],
+    &[
+        28.0,
+        1_134.0,
+        47_250.0,
+        1_819_125.0,
+        58_939_650.0,
+        1_404_728_325.0,
+        18_261_468_225.0,
+    ],
+    &[
+        36.0,
+        1_890.0,
+        103_950.0,
+        5_457_375.0,
+        255_405_150.0,
+        9_833_098_275.0,
+        273_922_023_375.0,
+        4_108_830_350_625.0,
+    ],
+];
+
+/// Construct a Blatt-Weisskopf factor with an explicit reference momentum.
+///
+/// With $`x = q/q_R`$ and $`z = x^2`$, the full factor is
+/// $`x^\ell \sqrt{D_\ell(1)} / \sqrt{D_\ell(z)}`$. Keeping the threshold
+/// power outside the square root preserves its sign under $`q \to -q`$.
+/// The tensor factor omits $`q^\ell`$ and is finite at threshold.
 ///
 /// # Errors
 ///
@@ -254,22 +290,35 @@ pub fn blatt_weisskopf_custom(
     kind: BarrierKind,
     q_r: impl Into<Expr>,
 ) -> LadduPhysicsResult<Expr> {
-    let q = q.into();
     let q_r = q_r.into();
     let l = l
         .try_into()
         .map_err(|_| LadduPhysicsError::ConversionError("L"))?;
     validate_blatt_weisskopf_l(l)?;
     validate_q_r(&q_r)?;
-    let z = q.powi(2) / q_r.powi(2);
-    let full = blatt_weisskopf_polynomial_expr(z, l);
+    let order = l.value() as usize;
+    if order == 0 {
+        return Ok(Complex64::new(1.0, 0.0).into());
+    }
+
+    let x = q.into() / &q_r;
+    let z = x.powi(2);
+    let mut denominator = Expr::from(1.0);
+    let mut normalization = 1.0_f64;
+    for &coefficient in BLATT_WEISSKOPF_COEFFICIENTS[order] {
+        denominator = denominator * &z + coefficient;
+        normalization += coefficient;
+    }
+    let radial = normalization.sqrt() / denominator.csqrt();
     Ok(match kind {
-        BarrierKind::Full => full,
-        BarrierKind::Tensor => full / q.powi(l.value() as i32),
+        BarrierKind::Full => x.powi(order as i32) * radial,
+        BarrierKind::Tensor => radial / q_r.powi(order as i32),
     })
 }
 
 /// Construct a Blatt-Weisskopf factor using [`QR_DEFAULT`].
+///
+/// See [`blatt_weisskopf_custom`] for the momentum and branch conventions.
 ///
 /// # Errors
 ///
@@ -280,80 +329,7 @@ pub fn blatt_weisskopf(
     l: impl TryInto<L>,
     kind: BarrierKind,
 ) -> LadduPhysicsResult<Expr> {
-    let q = q.into();
-    let l = l
-        .try_into()
-        .map_err(|_| LadduPhysicsError::ConversionError("L"))?;
-    validate_blatt_weisskopf_l(l)?;
-    let q_r = Expr::from(QR_DEFAULT);
-    validate_q_r(&q_r)?;
-    let z = q.powi(2) / q_r.powi(2);
-    let full = blatt_weisskopf_polynomial_expr(z, l);
-    Ok(match kind {
-        BarrierKind::Full => full,
-        BarrierKind::Tensor => full / q.powi(l.value() as i32),
-    })
-}
-
-#[inline(always)]
-fn blatt_weisskopf_polynomial_expr(z: Expr, l: L) -> Expr {
-    let value = match l.value() {
-        0 => Complex64::new(1.0, 0.0).into(),
-        1 => (2.0 * &z) / (z + 1.0),
-        2 => (13.0 * z.powi(2)) / ((&z - 3.0).powi(2) + 9.0 * z),
-        3 => (277.0 * z.powi(3)) / (z.powi(3) + 6.0 * z.powi(2) + 45.0 * z + 225.0),
-        4 => {
-            (12746.0 * z.powi(4))
-                / (z.powi(4) + 10.0 * z.powi(3) + 135.0 * z.powi(2) + 1575.0 * z + 11025.0)
-        }
-        5 => {
-            (998881.0 * z.powi(5))
-                / (z.powi(5)
-                    + 15.0 * z.powi(4)
-                    + 315.0 * z.powi(3)
-                    + 6300.0 * z.powi(2)
-                    + 99225.0 * z
-                    + 893025.0)
-        }
-        6 => {
-            (118394977.0 * z.powi(6))
-                / (z.powi(6)
-                    + 21.0 * z.powi(5)
-                    + 630.0 * z.powi(4)
-                    + 18900.0 * z.powi(3)
-                    + 496125.0 * z.powi(2)
-                    + 9823275.0 * z
-                    + 18261468225.0)
-        }
-        7 => {
-            (19727003738.0 * z.powi(7))
-                / (z.powi(7)
-                    + 28.0 * z.powi(6)
-                    + 1134.0 * z.powi(5)
-                    + 47250.0 * z.powi(4)
-                    + 1819125.0 * z.powi(3)
-                    + 58939650.0 * z.powi(2)
-                    + 1404728325.0 * z
-                    + 18261468225.0)
-        }
-        8 => {
-            (4392846440677.0 * z.powi(8))
-                / (z.powi(8)
-                    + 36.0 * z.powi(7)
-                    + 1890.0 * z.powi(6)
-                    + 103950.0 * z.powi(5)
-                    + 5457375.0 * z.powi(4)
-                    + 255405150.0 * z.powi(3)
-                    + 9833098275.0 * z.powi(2)
-                    + 273922023375.0 * z
-                    + 4108830350625.0)
-        }
-        _ => {
-            unreachable!("l must be validated before calling blatt_weisskopf_polynomial_expr")
-        }
-    };
-
-    value.csqrt()
+    blatt_weisskopf_custom(q, l, kind, QR_DEFAULT)
 }
 
 #[cfg(test)]
@@ -621,12 +597,12 @@ mod test {
         let below_expected = [
             (l!(0), 1.0),
             (l!(1), 1.430394249144933),
-            (l!(2), 3.724659004227952),
-            (l!(3), 17.689297320491015),
+            (l!(2), -3.724659004227952),
+            (l!(3), -17.689297320491015),
             (l!(4), 124.05258418258987),
             (l!(5), 1138.5868292398761),
-            (l!(6), 6211.480561374802),
-            (l!(7), 172727.17381791578),
+            (l!(6), -12861.696947129334),
+            (l!(7), -172727.17381791578),
             (l!(8), 2630882.804294494),
         ];
 
@@ -663,6 +639,41 @@ mod test {
                 Complex64::new(expected_re, 0.0),
                 LOOSE_EPS,
             );
+        }
+    }
+
+    #[test]
+    fn blatt_weisskopf_normalization_and_momentum_parity() {
+        for l in 0..=BLATT_WEISSKOPF_MAX_L {
+            for sign in [-1.0_f64, 1.0] {
+                let full = blatt_weisskopf(sign * QR_DEFAULT, l, BarrierKind::Full).unwrap();
+                assert_complex_relative_eq(
+                    evaluate(full),
+                    Complex64::new(sign.powi(l as i32), 0.0),
+                    EPS,
+                );
+            }
+        }
+
+        // At q = i q_R / 2, the D-wave threshold power is negative.
+        let q = Complex64::new(0.0, 0.25);
+        let full = blatt_weisskopf_custom(q, l!(2), BarrierKind::Full, 0.5).unwrap();
+        assert_complex_relative_eq(
+            evaluate(full),
+            Complex64::new(-(13.0_f64 / 133.0).sqrt(), 0.0),
+            EPS,
+        );
+    }
+
+    #[test]
+    fn tensor_barrier_has_a_finite_threshold_limit() {
+        let q_r = 0.5_f64;
+        for (l, limit) in [
+            (l!(1), 2.0_f64.sqrt() / q_r),
+            (l!(2), 13.0_f64.sqrt() / (3.0 * q_r.powi(2))),
+        ] {
+            let tensor = blatt_weisskopf_custom(0.0, l, BarrierKind::Tensor, q_r).unwrap();
+            assert_complex_relative_eq(evaluate(tensor), Complex64::new(limit, 0.0), EPS);
         }
     }
 
