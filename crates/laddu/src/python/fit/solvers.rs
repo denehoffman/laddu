@@ -285,7 +285,7 @@ impl PyLikelihood {
                 "parallel fit requires CMAESConfig or DifferentialEvolutionConfig",
             ));
         };
-        PyFitResult::from_summary(summary, &metadata.parameter_names(), &self.inner)
+        PyFitResult::from_summary(summary, &metadata.parameter_names(), &self.inner, bounds)
             .map_err(to_py_fit_err)
     }
 
@@ -312,7 +312,7 @@ impl PyLikelihood {
         }
         let problem = OwnedProblem::new(Arc::clone(&self.inner), max_evaluations);
         let names = problem.metadata().parameter_names();
-        let bounds = bounds.map_or_else(
+        let limits = bounds.clone().map_or_else(
             || {
                 self.inner
                     .params()
@@ -338,7 +338,7 @@ impl PyLikelihood {
                 point
                     .to_vec()
                     .into_iter()
-                    .zip(&bounds)
+                    .zip(&limits)
                     .map(|(value, &(lo, hi))| value.clamp(lo, hi))
                     .collect(),
             ))
@@ -358,7 +358,7 @@ impl PyLikelihood {
             callbacks,
             optimizer_error,
         )?;
-        PyFitResult::from_summary(summary.fit, &names, &self.inner).map_err(to_py_fit_err)
+        PyFitResult::from_summary(summary.fit, &names, &self.inner, bounds).map_err(to_py_fit_err)
     }
 
     pub(super) fn run_parallel_restarts(
@@ -444,7 +444,8 @@ impl PyLikelihood {
             .runs
             .into_iter()
             .map(|summary| {
-                PyFitResult::from_summary(summary, &names, &self.inner).map_err(to_py_fit_err)
+                PyFitResult::from_summary(summary, &names, &self.inner, options.bounds.clone())
+                    .map_err(to_py_fit_err)
             })
             .collect()
     }

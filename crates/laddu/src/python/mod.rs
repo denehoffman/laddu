@@ -249,6 +249,8 @@ macro_rules! laddu_python_module {
             #[pymodule_export]
             use $crate::python::fit::PyBoundedFitConfig as BoundedFitConfig;
             #[pymodule_export]
+            use $crate::python::fit::PyProfileResult as ProfileResult;
+            #[pymodule_export]
             use $crate::python::expr::{
                 PyExpr as Expr, PyMatrixChecks as MatrixChecks, acos, atan2, block, cis, complex, concatenate, cparameter, diag,
                 dot, eye, matmul, matrix, matvec, ones, parameter, polar_complex, scalar, solve,
