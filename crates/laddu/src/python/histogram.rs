@@ -3,12 +3,20 @@ use laddu_physics::{
     joint_histogram::{JointHistogram, JointHistogramDiagnostics},
 };
 use numpy::{
-    IntoPyArray, PyArrayDyn,
+    IntoPyArray, PyArray1, PyArrayDyn,
     ndarray::{ArrayD, IxDyn},
 };
 use pyo3::{exceptions::PyValueError, prelude::*, types::PyAny};
 
 use super::{error::to_py_err, float_vec};
+
+pub(super) fn bin_centers<'py>(py: Python<'py>, edges: &[f64]) -> Bound<'py, PyArray1<f64>> {
+    PyArray1::from_iter(py, edges.windows(2).map(|p| p[0].midpoint(p[1])))
+}
+
+pub(super) fn bin_widths<'py>(py: Python<'py>, edges: &[f64]) -> Bound<'py, PyArray1<f64>> {
+    PyArray1::from_iter(py, edges.windows(2).map(|p| p[1] - p[0]))
+}
 
 #[pyclass(name = "Histogram", module = "laddu")]
 #[derive(Clone)]
@@ -213,6 +221,18 @@ impl PyHistogram {
     /// list of float: Bin edges.
     fn bin_edges(&self) -> Vec<f64> {
         self.inner.bin_edges().to_vec()
+    }
+
+    /// Midpoints of the regular bins, in bin order.
+    #[getter]
+    fn bin_centers<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
+        bin_centers(py, self.inner.bin_edges())
+    }
+
+    /// Widths of the regular bins, including unequal-width bins.
+    #[getter]
+    fn bin_widths<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
+        bin_widths(py, self.inner.bin_edges())
     }
 
     #[getter]
