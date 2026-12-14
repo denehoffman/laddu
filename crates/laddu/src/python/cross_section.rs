@@ -264,7 +264,7 @@ impl PyCrossSectionProjection {
 
 #[pyclass(name = "Ensemble", module = "laddu", frozen)]
 #[derive(Clone)]
-/// Named parameter draws used to propagate cross-section uncertainty.
+/// Named parameter draws for model predictions and cross-section uncertainties.
 pub struct PyEnsemble {
     pub(crate) inner: Ensemble,
 }
@@ -295,7 +295,8 @@ impl PyEnsemble {
 
     #[staticmethod]
     #[pyo3(signature = (summary: "MCMCSummary", *, discard, thin=1))]
-    /// Adapt a Ganesh MCMC summary after explicit burn-in removal and thinning.
+    /// Adapt a ganesh MCMC summary. Discard and thin apply to the retained
+    /// draws of each walker. Use `discard=0` if the sampling plan removed warmup.
     fn from_mcmc(summary: &Bound<'_, PyAny>, discard: usize, thin: usize) -> PyResult<Self> {
         let parameter_names = summary
             .getattr("parameter_names")?
@@ -948,6 +949,18 @@ impl PyAxis {
     #[getter]
     fn edges(&self) -> Vec<f64> {
         self.inner.edges().to_vec()
+    }
+
+    /// Bin midpoints in the units of this axis.
+    #[getter]
+    fn centers<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
+        super::histogram::bin_centers(py, self.inner.edges())
+    }
+
+    /// Bin widths in the units of this axis.
+    #[getter]
+    fn widths<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
+        super::histogram::bin_widths(py, self.inner.edges())
     }
 }
 

@@ -847,8 +847,8 @@ impl PyDataset {
     #[staticmethod]
     #[pyo3(signature = (
         *,
-        p4s: "dict[str, numpy.typing.NDArray[numpy.float32 | numpy.float64]]",
-        scalars: "dict[str, numpy.typing.NDArray[numpy.float32 | numpy.float64]]",
+        p4s: "dict[str, numpy.typing.NDArray[numpy.float32 | numpy.float64]] | None" = None,
+        scalars: "dict[str, numpy.typing.NDArray[numpy.float32 | numpy.float64]] | None" = None,
         columns: "dict[str, numpy.typing.ArrayLike] | None" = None,
         weights: "Sequence[float] | numpy.typing.NDArray[numpy.float32 | numpy.float64] | None" = None,
         bootstrap_groups: "Sequence[str] | None" = None,
@@ -858,10 +858,10 @@ impl PyDataset {
     ///
     /// Parameters
     /// ----------
-    /// p4s : dict[str, numpy.ndarray]
+    /// p4s : dict[str, numpy.ndarray], optional
     ///     Four-vector columns with shape ``(n_events, 4)`` and components in
     ///     ``(E, px, py, pz)`` order.
-    /// scalars : dict[str, numpy.ndarray]
+    /// scalars : dict[str, numpy.ndarray], optional
     ///     One-dimensional scalar columns.
     /// columns : dict[str, array-like], optional
     ///     Exact integer row-data columns, distinct from expression scalars.
@@ -888,13 +888,17 @@ impl PyDataset {
     /// LadduError
     ///     If the column names do not form a valid schema.
     fn from_arrays(
-        p4s: &Bound<'_, PyDict>,
-        scalars: &Bound<'_, PyDict>,
+        py: Python<'_>,
+        p4s: Option<&Bound<'_, PyDict>>,
+        scalars: Option<&Bound<'_, PyDict>>,
         columns: Option<&Bound<'_, PyDict>>,
         weights: Option<&Bound<'_, PyAny>>,
         bootstrap_groups: Option<Vec<String>>,
         bootstrap_namespace: &str,
     ) -> PyResult<Self> {
+        let empty = PyDict::new(py);
+        let p4s = p4s.unwrap_or(&empty);
+        let scalars = scalars.unwrap_or(&empty);
         Ok(Self {
             inner: configure_bootstrap(
                 Dataset::from_batch(event_batch_from_arrays(p4s, scalars, weights, columns)?),
