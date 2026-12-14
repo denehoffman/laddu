@@ -1,5 +1,44 @@
 # Changelog
 
+## [0.34.0](https://github.com/denehoffman/laddu/compare/v0.33.0...v0.34.0) (2026-12-14)
+
+
+### ⚠ BREAKING CHANGES
+
+* **physics:** Full factors now retain the phase of the explicit momentum power. This changes the continuation for negative and complex momenta. Tensor factors remain finite at threshold, and the order-six denominator uses the corrected constant.
+* **bootstrap:** Bootstrap artifacts without population checksums support parameter recovery but cannot replay deterministic datasets.
+* **uncertainty:** Combining draw-bearing estimates requires matching sources and ordered draw IDs. Use checked arithmetic in Rust for recoverable mismatch errors.
+* **interval:** Exhaustive Rust matches on IntervalError or GenerationError must handle the new MatrixVerification variant.
+* **generation:** Rust struct literals for UnweightedConfig, ProvenEnvelopeReport, and GenerationReport require the new proof-budget or evaluation-count fields. Existing UnweightedConfig::new calls use the default budget.
+* **physics:** theta takes only the edge and polar axis in Rust and Python.
+* **expr:** sqrt() and log() now take real expressions. Use csqrt() and clog() for complex continuation. Migrate saved complex Sqrt and Log JSON operation tags to ComplexSqrt and ComplexLog.
+
+### Features
+
+* **compile:** Preserve Gram matrices and projectors in bounded kernels ([143e996](https://github.com/denehoffman/laddu/commit/143e9969dbb82e7bf9e41a3d34908b3aacb7fcc0))
+* **expr:** Split real and complex square roots and logarithms ([8c11b74](https://github.com/denehoffman/laddu/commit/8c11b745730ec491a6ff08fd37a8ab09b4800fd2))
+* **generation:** Budget envelope proofs across transfer and angles ([d65a8b1](https://github.com/denehoffman/laddu/commit/d65a8b150fcec93d7cce39e363ad4982cd13e0d2))
+* **generation:** Certify polarized photoproduction models ([99e0fcc](https://github.com/denehoffman/laddu/commit/99e0fcc7c04573af9841ee050971729de9809fe8))
+* **interval:** Verify matrix properties in bounded models ([87a1fe0](https://github.com/denehoffman/laddu/commit/87a1fe0819b4f51062f0d4f53f10c6212b3e08d6))
+* **physics:** Bound momentum-transfer mixtures on clipped support ([1488dcf](https://github.com/denehoffman/laddu/commit/1488dcf04aced95a5307be124ceabcb44382483b))
+* **physics:** Enclose generated azimuths on subintervals of a turn ([369f4af](https://github.com/denehoffman/laddu/commit/369f4af7ea1f7fb5bd9e03ad0d0dbd37cfb52ed4))
+* **python:** Add likelihood profiles, named fit selections and ensemble predictions ([657e1ba](https://github.com/denehoffman/laddu/commit/657e1ba7211963a13222ca0a05b87c60e23b5a2e))
+* **python:** Generate overloads and ship shared stubs in every distribution ([698f1e3](https://github.com/denehoffman/laddu/commit/698f1e381ab8d531db8d7f3769361acf6cb95a71))
+* **python:** Simplify dataset construction and expose bin centers and widths ([c3e1b4c](https://github.com/denehoffman/laddu/commit/c3e1b4c4258938d6cf246a360b74348cd4e7a60e))
+* **runtime:** Tighten interval bounds for squared overlaps ([ddf8e8e](https://github.com/denehoffman/laddu/commit/ddf8e8e99ecee08cd8fa6541c243a3de71a34667))
+
+
+### Bug Fixes
+
+* **bootstrap:** Validate the population before replaying saved replicas ([2886bdb](https://github.com/denehoffman/laddu/commit/2886bdb5bdfdfd09a1106ccec65c1e16315698a2))
+* **ci:** Install docutils for Python type checking ([b28dc0a](https://github.com/denehoffman/laddu/commit/b28dc0ad4254de983aef7359a51292a0bd075df8))
+* **examples:** Use real invariant masses for timelike projections ([7ff04ed](https://github.com/denehoffman/laddu/commit/7ff04eda1bf7f26d5df0aa27675765388c95aeb7))
+* **physics:** Preserve Blatt-Weisskopf phases and the tensor threshold limit ([165d1c0](https://github.com/denehoffman/laddu/commit/165d1c075d68fe57c3b57a9335632577f118c86c))
+* **physics:** Select the Chew-Mandelstam upper rim for real inputs ([31cbb7a](https://github.com/denehoffman/laddu/commit/31cbb7a838a996a1715d8f6be86b37d1cb18891b))
+* **physics:** Use division-free frame angles ([59bee20](https://github.com/denehoffman/laddu/commit/59bee209b8bd60d55a3f15e0808d4147b3b7e92a))
+* **runtime:** Enclose signed-zero atan2 results ([d454515](https://github.com/denehoffman/laddu/commit/d45451517baa73a7b8cd365247908e548bf30f6d))
+* **uncertainty:** Preserve signed responses and paired draw identities ([5d26344](https://github.com/denehoffman/laddu/commit/5d263449ae6e2823cf8c0625eaaec2c36140145b))
+
 ## [0.33.0](https://github.com/denehoffman/laddu/compare/v0.32.0...v0.33.0) (2026-12-11)
 
 
