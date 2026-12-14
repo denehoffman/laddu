@@ -1241,9 +1241,9 @@ dependencies = [
 
 [[package]]
 name = "ganesh"
-version = "0.32.1"
+version = "0.32.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bdad809ad2e3980f6875ee6c0bc58772a4774dbef502111690516c52d6bb0307"
+checksum = "1b48832ed0778674f8560ad6a005931fc500dc6cdbf828cee653b531c64eedad"
 dependencies = [
  "ciborium",
  "ctrlc",
