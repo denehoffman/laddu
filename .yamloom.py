@@ -348,6 +348,8 @@ release_please_workflow = Workflow(
     },
 )
 
+# The CodSpeed simulation runner rejects Ubuntu 26.04. Keep native dependencies cached per image.
+CODSPEED_RUNNER = 'ubuntu-24.04'
 trusted_context = context.github.event_name != 'pull_request'
 metrics_workflow = Workflow(
     name='Coverage and benchmarks',
@@ -382,13 +384,12 @@ metrics_workflow = Workflow(
         ),
         'benchmarks': Job(
             name='CodSpeed benchmarks',
-            # The CodSpeed simulation runner rejects Ubuntu 26.04.
-            runs_on='ubuntu-24.04',
+            runs_on=CODSPEED_RUNNER,
             needs=['changes'],
             condition="needs.changes.outputs.metrics == 'true'",
             steps=[
                 Checkout(),
-                SetupRust(toolchain=MSRV, cache_key='codspeed'),
+                SetupRust(toolchain=MSRV, cache_key=f'codspeed-{CODSPEED_RUNNER}'),
                 InstallRustTool(tool=['cargo-codspeed']),
                 script(
                     'cargo codspeed build --bench generation --bench jit_benchmark '
