@@ -478,8 +478,9 @@ Amplitudes leading to the same observed quantum state add coherently before
 `norm_sqr`. Orthogonal unobserved states contribute separate intensities that
 are added incoherently.
 
-Tags are structural labels. A projection can retain selected amplitudes while
-preserving their mutual interference:
+Use a list to project the union of the two tagged amplitudes, preserving
+their mutual interference. For a resonance within a wave, combine
+`ld.Tag` objects with `&`. See {doc}`tag-projections` for worked examples.
 
 ```python
 selected_intensity = intensity.project(["reference", "second"])

@@ -68,7 +68,7 @@ pub struct ProjectionFixture {
     single: CrossSection,
     combined: CrossSection,
     axes: [Axis; 4],
-    selections: HashMap<String, Vec<String>>,
+    selections: HashMap<String, TagSelection>,
 }
 
 impl ProjectionFixture {
@@ -135,12 +135,12 @@ impl ProjectionFixture {
             combined,
             axes: projection_axes()?,
             selections: HashMap::from([
-                ("signal".to_owned(), vec!["signal".to_owned()]),
+                ("signal".to_owned(), TagSelection::any(["signal"])),
                 (
                     "signal_alias".to_owned(),
-                    vec!["signal".to_owned(), "signal".to_owned()],
+                    TagSelection::any(["signal", "signal"]),
                 ),
-                ("background".to_owned(), vec!["background".to_owned()]),
+                ("background".to_owned(), TagSelection::any(["background"])),
             ]),
         })
     }
@@ -207,8 +207,8 @@ impl ProjectionFixture {
         projections: usize,
     ) -> FixtureResult<Vec<CrossSectionProjection>> {
         let selections = HashMap::from([
-            ("signal".to_owned(), vec!["signal".to_owned()]),
-            ("background".to_owned(), vec!["background".to_owned()]),
+            ("signal".to_owned(), TagSelection::any(["signal"])),
+            ("background".to_owned(), TagSelection::any(["background"])),
         ]);
         self.evaluate(&self.combined, projections, &selections)
     }
@@ -217,7 +217,7 @@ impl ProjectionFixture {
         &self,
         cross_section: &CrossSection,
         projections: usize,
-        selections: &HashMap<String, Vec<String>>,
+        selections: &HashMap<String, TagSelection>,
     ) -> FixtureResult<Vec<CrossSectionProjection>> {
         if !matches!(projections, 1 | 4) {
             return Err(format!("projection count must be 1 or 4, got {projections}").into());

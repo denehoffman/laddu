@@ -151,6 +151,8 @@ pub mod quantum;
 pub mod query;
 /// Python execution-backend configuration and capability discovery.
 pub mod runtime;
+/// Boolean tag selections for expression and model projections.
+pub mod tags;
 /// Python reaction-channel, edge, vertex, and frame types.
 pub mod topology;
 /// Python expression-visualization colors, selectors, and style rules.
@@ -250,6 +252,8 @@ macro_rules! laddu_python_module {
             use $crate::python::fit::PyBoundedFitConfig as BoundedFitConfig;
             #[pymodule_export]
             use $crate::python::fit::PyProfileResult as ProfileResult;
+            #[pymodule_export]
+            use $crate::python::tags::{PyTag as Tag, PyTagSelection as TagSelection};
             #[pymodule_export]
             use $crate::python::expr::{
                 PyExpr as Expr, PyMatrixChecks as MatrixChecks, acos, atan2, block, cis, complex, concatenate, cparameter, diag,

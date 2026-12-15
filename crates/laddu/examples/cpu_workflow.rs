@@ -387,7 +387,12 @@ fn likelihood_workflow(config: &Config, recorder: &mut Recorder) -> Result<(Scie
         return Err("projection_components exceeds wave count".into());
     }
     let components = (0..component_count)
-        .map(|wave| (format!("wave_{wave}"), vec![format!("wave_{wave}")]))
+        .map(|wave| {
+            (
+                format!("wave_{wave}"),
+                TagSelection::any([format!("wave_{wave}")]),
+            )
+        })
         .collect::<HashMap<_, _>>();
     let batch_profile = if config.profile_batch == Some(true) || config.verify_blocks == Some(true)
     {

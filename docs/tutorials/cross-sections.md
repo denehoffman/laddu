@@ -100,6 +100,10 @@ coherent_subset = projection_a1.components["S+P"]
 
 Each bin integrates the **generated** fitted intensity and divides by its bin volume and luminosity. Selected tags are evaluated coherently, so interference is included within each selection. Single-wave contributions need not add to the full coherent total. An empty generated bin has value zero; `member_validity` reports its missing MC support separately.
 
+Each value in `components` can also be a single `ld.Tag` or a Boolean
+selection such as `wave & resonance`. See {doc}`tag-projections` for the
+interference rules and an example shared with the likelihood.
+
 Pass an `Axis` or a sequence of axes for one projection. Pass a dictionary to
 evaluate independent named projections together and receive a dictionary:
 

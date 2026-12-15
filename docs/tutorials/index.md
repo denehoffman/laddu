@@ -213,7 +213,7 @@ uncertainties from overlapping samples.
 2. {doc}`quantum-numbers` — describe particles, reaction channels, frames, and angular momentum.
 3. {doc}`quantum-rules` — validate decays and enumerate allowed partial waves.
 4. {doc}`generating-mc` — generate model-independent phase-space Monte Carlo.
-5. {doc}`expressions` — build symbolic kinematics, amplitudes, and models.
+5. {doc}`expressions` — build symbolic kinematics, amplitudes, and models. Use {doc}`tag-projections` to isolate a resonance within a wave.
 6. {doc}`polarized-photoproduction` — assemble a more involved helicity model.
 7. {doc}`modeled-mc` — weight or unweight phase space with a model.
 8. {doc}`fitting` — fit a model to unbinned event data and inspect the result.
@@ -251,6 +251,7 @@ quantum-numbers
 quantum-rules
 generating-mc
 expressions
+tag-projections
 polarized-photoproduction
 modeled-mc
 fitting

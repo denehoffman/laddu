@@ -147,7 +147,7 @@ def test_replace_expression_items() -> None:
     changed = changed.set((slice(None), -1), [5j, 6])
     assert_expression(original, np.zeros((2, 3)))
     assert_expression(changed, [[1, 2, 5j], [0, 4, 6]])
-    assert_expression(changed.project(['other']), np.zeros((2, 3)))
+    assert_expression(changed.project([]), np.zeros((2, 3)))
 
     vector = ld.vector([1, 2, 3])
     assert_expression(vector.set(-2, 4), [1, 4, 3])

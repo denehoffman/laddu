@@ -918,7 +918,7 @@ impl Likelihood {
     pub(crate) fn intensity_evaluator(
         &self,
         term_name: &str,
-        tags: Option<&[String]>,
+        tags: Option<&laddu_expr::TagSelection>,
     ) -> LikelihoodResult<IntensityEvaluator> {
         let term = self
             .terms
@@ -933,7 +933,7 @@ impl Likelihood {
             TAGGED_PROJECTION_PREPARATIONS.with(|count| count.set(count.get() + 1));
             let model = term
                 .model
-                .project_tags(tags.iter().map(String::as_str))
+                .project(tags)
                 .map_err(|error| RuntimeError::InvalidShape {
                     index: 0,
                     message: error.to_string(),
@@ -965,11 +965,11 @@ impl Likelihood {
     ///
     /// Returns [`LikelihoodError`] when `term_name` is missing or not an
     /// intensity term, graph projection fails, or dataset preparation fails.
-    pub fn intensity_integrals_with_tags<'a>(
+    pub fn intensity_integrals_with_tags(
         &self,
         term_name: &str,
         generated_mc: &Dataset,
-        tags: impl IntoIterator<Item = &'a str>,
+        tags: impl Into<laddu_expr::TagSelection>,
     ) -> LikelihoodResult<IntensityIntegrals> {
         let Some(term) = self.terms.iter().find(|term| term.name() == term_name) else {
             return Err(LikelihoodError::MissingTerm(term_name.to_owned()));
@@ -1027,11 +1027,11 @@ impl Likelihood {
     ///
     /// Returns [`LikelihoodError`] when `term_name` is missing or not an
     /// intensity term, graph projection fails, or dataset preparation fails.
-    pub fn projection<'a>(
+    pub fn projection(
         &self,
         term_name: &str,
         generated_mc: &Dataset,
-        tags: impl IntoIterator<Item = &'a str>,
+        tags: impl Into<laddu_expr::TagSelection>,
     ) -> LikelihoodResult<LikelihoodProjection> {
         let Some(term) = self.terms.iter().find(|term| term.name() == term_name) else {
             return Err(LikelihoodError::MissingTerm(term_name.to_owned()));
@@ -1168,17 +1168,17 @@ impl NllTerm {
             state,
         })
     }
-    fn projection<'a>(
+    fn projection(
         &self,
         generated_mc: &Dataset,
-        tags: impl IntoIterator<Item = &'a str>,
+        tags: impl Into<laddu_expr::TagSelection>,
         execution: &Execution,
     ) -> LikelihoodResult<LikelihoodProjection> {
         #[cfg(test)]
         TAGGED_PROJECTION_PREPARATIONS.with(|count| count.set(count.get() + 1));
         let projected_model =
             self.model
-                .project_tags(tags)
+                .project(&tags.into())
                 .map_err(|error| RuntimeError::InvalidShape {
                     index: 0,
                     message: error.to_string(),
@@ -1346,10 +1346,10 @@ impl NllTerm {
         })
     }
 
-    fn intensity_integrals_with_tags<'a>(
+    fn intensity_integrals_with_tags(
         &self,
         generated_mc: &Dataset,
-        tags: impl IntoIterator<Item = &'a str>,
+        tags: impl Into<laddu_expr::TagSelection>,
         execution: &Execution,
         has_absolute_rate: bool,
     ) -> LikelihoodResult<IntensityIntegrals> {

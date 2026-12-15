@@ -6,6 +6,8 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
+mod projection;
+
 use num::complex::Complex64;
 use serde::{Deserialize, Serialize};
 
@@ -995,6 +997,10 @@ pub struct ExprMetadata {
     source: ExprSourceKind,
     name: Option<Arc<str>>,
     tags: Vec<Arc<str>>,
+    // Keep removed names recognizable in chained projections without attaching
+    // them to the surviving contributions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    projection_names: Option<Arc<[Arc<str>]>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     matrix_checks: Option<MatrixChecks>,
 }
@@ -1006,6 +1012,7 @@ impl ExprMetadata {
             source,
             name: None,
             tags: Vec::new(),
+            projection_names: None,
             matrix_checks: None,
         }
     }
@@ -1287,72 +1294,23 @@ impl Expr {
         tags.into_iter().fold(self, Self::tagged)
     }
 
-    /// Replace tagged components that do not match any requested tag with zero.
+    /// Select contributions carrying any of the given tags.
     ///
-    /// Untagged nodes remain active, while a matching tagged node retains its complete subtree.
-    pub fn project_tags<'a>(&self, tags: impl IntoIterator<Item = &'a str>) -> Self {
-        let tags: Vec<_> = tags.into_iter().collect();
-        enum Frame {
-            Visit(Expr),
-            Rebuild(Expr, usize),
-        }
-
-        let mut projected = Vec::new();
-        let mut stack = vec![Frame::Visit(self.clone())];
-        while let Some(frame) = stack.pop() {
-            match frame {
-                Frame::Visit(expr) => {
-                    let has_tags = !expr.node.metadata.tags.is_empty();
-                    if has_tags || expr.node.kind.child_count() == 0 {
-                        projected.push(
-                            if !has_tags
-                                || expr
-                                    .node
-                                    .metadata
-                                    .tags
-                                    .iter()
-                                    .any(|candidate| tags.contains(&candidate.as_ref()))
-                            {
-                                expr.clone()
-                            } else {
-                                expr.zero_like()
-                            },
-                        );
-                        continue;
-                    }
-                    let child_count = expr.node.kind.child_count();
-                    stack.push(Frame::Rebuild(expr.clone(), child_count));
-                    for index in (0..child_count).rev() {
-                        stack.push(Frame::Visit(expr.node.kind.child_at(index).clone()));
-                    }
-                }
-                Frame::Rebuild(expr, child_count) => {
-                    let child_start = projected.len() - child_count;
-                    let children = projected.split_off(child_start);
-                    let mut children = children.into_iter();
-                    let kind = expr.node.kind.map_children(|original| {
-                        children.next().unwrap_or_else(|| original.clone())
-                    });
-                    projected.push(
-                        Expr::new(kind)
-                            .with_metadata(|metadata| *metadata = expr.node.metadata.clone()),
-                    );
-                }
-            }
-        }
-        projected.pop().unwrap_or_else(|| self.clone())
+    /// # Errors
+    /// See [`Self::project`].
+    pub fn project_tags<'a>(
+        &self,
+        tags: impl IntoIterator<Item = &'a str>,
+    ) -> Result<Self, ExprGraphError> {
+        self.project(&crate::TagSelection::any(tags))
     }
 
-    fn zero_like(&self) -> Self {
-        match self
-            .shape()
-            .expect("valid expression shapes are cached eagerly")
-        {
-            ExprShape::Scalar => Expr::from(0.0),
-            ExprShape::Vector { len } => vector((0..len).map(|_| Expr::from(0.0))),
-            ExprShape::Matrix { rows, cols } => matrix_with(rows, cols, |_, _| Expr::from(0.0))
-                .expect("zero matrix dimensions match"),
-        }
+    /// Select amplitude contributions before forming intensities.
+    ///
+    /// # Errors
+    /// Returns an error for unknown tags or ambiguous nonlinear projections.
+    pub fn project(&self, selection: &crate::TagSelection) -> Result<Self, ExprGraphError> {
+        Self::from_graph(self.to_graph().project(selection)?)
     }
 
     /// Returns an expression for the real part.
@@ -1512,6 +1470,7 @@ impl Expr {
         // Keep a replacement tensor's annotations on any extracted entries.
         if self.node.metadata.name.is_none()
             && self.node.metadata.tags.is_empty()
+            && self.node.metadata.projection_names.is_none()
             && self.node.metadata.matrix_checks.is_none()
             && let Some(entry) = self.stored_tensor_entry(index)
         {
@@ -1574,6 +1533,9 @@ impl Expr {
         let metadata = &mut Arc::make_mut(&mut result.node).metadata;
         metadata.name.clone_from(&self.node.metadata.name);
         metadata.tags.clone_from(&self.node.metadata.tags);
+        metadata
+            .projection_names
+            .clone_from(&self.node.metadata.projection_names);
         result
     }
 
@@ -2401,14 +2363,25 @@ fn binary(op: BinaryOp, lhs: impl Into<Expr>, rhs: impl Into<Expr>) -> Expr {
     let lhs = lhs.into();
     let rhs = rhs.into();
     match (lhs.is_tensor_syntax(), rhs.is_tensor_syntax()) {
-        (true, true) if op == BinaryOp::Add => {
-            if let Ok(shape @ ExprShape::Matrix { rows, cols }) = lhs.shape()
+        (true, true) if matches!(op, BinaryOp::Add | BinaryOp::Sub) => {
+            if let Ok(shape) = lhs.shape()
                 && rhs.shape() == Ok(shape)
             {
-                return matrix_with(rows, cols, |i, j| {
-                    lhs.matrix_element(i, j) + rhs.matrix_element(i, j)
-                })
-                .expect("adding same-shaped matrices preserves dimensions");
+                let entry = |index| {
+                    binary(
+                        op,
+                        lhs.tensor_entry(shape, index),
+                        rhs.tensor_entry(shape, index),
+                    )
+                };
+                match shape {
+                    ExprShape::Vector { len } => return vector((0..len).map(entry)),
+                    ExprShape::Matrix { rows, cols } => {
+                        return matrix_with(rows, cols, |i, j| entry(i * cols + j))
+                            .expect("adding same-shaped matrices preserves dimensions");
+                    }
+                    ExprShape::Scalar => {}
+                }
             }
             Expr::new(DagNodeKind::Binary { op, lhs, rhs })
         }
@@ -2450,21 +2423,10 @@ fn lower_tensor_scalar(op: BinaryOp, tensor: Expr, scalar: Expr, scalar_on_left:
     };
     match shape {
         ExprShape::Vector { len } => {
-            let elements = (0..len).map(|index| {
-                let value = match &tensor.node.kind {
-                    DagNodeKind::Vector { elements } => elements[index].clone(),
-                    _ => tensor.component(index),
-                };
-                element(value)
-            });
-            vector(elements)
+            vector((0..len).map(|index| element(tensor.tensor_entry(shape, index))))
         }
         ExprShape::Matrix { rows, cols } => matrix_with(rows, cols, |row, col| {
-            let value = match &tensor.node.kind {
-                DagNodeKind::Matrix { elements, .. } => elements[row * cols + col].clone(),
-                _ => tensor.matrix_element(row, col),
-            };
-            element(value)
+            element(tensor.tensor_entry(shape, row * cols + col))
         })
         .expect("tensor-scalar matrix shape is valid"),
         ExprShape::Scalar => unreachable!("tensor-scalar input is a tensor"),
@@ -2689,80 +2651,15 @@ impl ExprGraph {
         Ok(graph)
     }
 
-    /// Replaces tagged components that match none of `tags` with zero.
+    /// Select contributions carrying any of the given tags.
     ///
-    /// Untagged nodes remain active, and a matching tagged node retains its
-    /// entire subtree.
-    ///
-    /// # Panics
-    ///
-    /// Panics only if an internal graph-rebuild invariant is violated.
-    pub fn project_tags<'a>(&self, tags: impl IntoIterator<Item = &'a str>) -> Self {
-        let tags: Vec<_> = tags.into_iter().collect();
-        let mut rebuild = ExprGraphRebuilder::with_capacity(self.nodes.len());
-        let mut semantics = Vec::new();
-        let root_key = (self.root, false);
-        let mut visited = HashSet::with_capacity(self.nodes.len());
-        let mut stack = vec![(root_key, false)];
-        while let Some((key @ (old, retain_all), expanded)) = stack.pop() {
-            if expanded {
-                let old_metadata = &self.metadata[old.index()];
-                let matches = old_metadata
-                    .tags
-                    .iter()
-                    .any(|tag| tags.contains(&tag.as_ref()));
-                let node = if !retain_all && !old_metadata.tags.is_empty() && !matches {
-                    // A discarded tensor must keep its shape for the parent operation.
-                    // Infer shapes in source order, only as far as needed.
-                    while semantics.len() <= old.index() {
-                        semantics.push(self.nodes[semantics.len()].semantics(&semantics));
-                    }
-                    rebuild.zero_like(semantics[old.index()].value_kind)
-                } else {
-                    let retain_children = retain_all || matches;
-                    self.nodes[old.index()].map_children(|child| {
-                        rebuild
-                            .remapped(&(child, retain_children))
-                            .expect("tag projection emits children before parents")
-                    })
-                };
-                let metadata = if matches || retain_all {
-                    old_metadata.clone()
-                } else {
-                    let mut metadata = ExprMetadata::new(old_metadata.source);
-                    if old_metadata.tags.is_empty() {
-                        metadata.matrix_checks = old_metadata.matrix_checks;
-                        if metadata.matrix_checks.is_some() {
-                            metadata.name.clone_from(&old_metadata.name);
-                        }
-                    }
-                    metadata
-                };
-                rebuild.emit(key, node, metadata);
-                continue;
-            }
-            if !visited.insert(key) {
-                continue;
-            }
-            stack.push((key, true));
-            let old_metadata = &self.metadata[old.index()];
-            let matches = old_metadata
-                .tags
-                .iter()
-                .any(|tag| tags.contains(&tag.as_ref()));
-            if retain_all || old_metadata.tags.is_empty() || matches {
-                let retain_children = retain_all || matches;
-                for child in self.nodes[old.index()].children().rev() {
-                    stack.push(((child, retain_children), false));
-                }
-            }
-        }
-        let root = rebuild
-            .remapped(&root_key)
-            .expect("tag projection emits its root");
-        rebuild
-            .finish(root)
-            .expect("tag projection rebuilds a valid expression graph")
+    /// # Errors
+    /// Returns an error for unknown tags or ambiguous nonlinear projections.
+    pub fn project_tags<'a>(
+        &self,
+        tags: impl IntoIterator<Item = &'a str>,
+    ) -> Result<Self, ExprGraphError> {
+        self.project(&crate::TagSelection::any(tags))
     }
 
     /// Validates and constructs a graph from its serialized parts.
@@ -3351,7 +3248,7 @@ mod tests {
             solve(&m, &v),
         ] {
             let shape = tensor.shape().unwrap();
-            let graph = tensor.tagged("source").to_graph().project_tags(["other"]);
+            let graph = tensor.tagged("source").to_graph().project_tags([]).unwrap();
             let projected = Expr::from_graph(graph).unwrap();
             assert_eq!(projected.shape().unwrap(), shape);
             let graph = projected.to_graph();
@@ -3363,9 +3260,12 @@ mod tests {
     }
 
     #[test]
-    fn expression_projection_preserves_occurrence_rebuild_behavior() {
+    fn expression_projection_preserves_shared_nodes() {
         let shared = event_scalar("x").sin();
-        let projected = (shared.clone() + shared).project_tags(["selected"]);
+        let projected = (shared.clone() + shared)
+            .tagged("selected")
+            .project_tags(["selected"])
+            .unwrap();
         let graph = projected.to_graph();
 
         assert_eq!(
@@ -3380,7 +3280,7 @@ mod tests {
                     }
                 ))
                 .count(),
-            2
+            1
         );
     }
 
@@ -3391,7 +3291,11 @@ mod tests {
             expression = expression.sin();
         }
 
-        let projected = expression.project_tags(["selected"]);
+        let projected = expression
+            .clone()
+            .tagged("selected")
+            .project_tags(["selected"])
+            .unwrap();
         let graph = projected.to_graph();
 
         assert_eq!(graph.nodes().len(), 10_001);

@@ -318,7 +318,7 @@ impl Yield {
         parameters: Vec<f64>,
         ensemble: Option<Ensemble>,
         projections: &[crate::Projection],
-        components: &std::collections::HashMap<String, Vec<String>>,
+        components: &std::collections::HashMap<String, laddu_expr::TagSelection>,
     ) -> LikelihoodResult<(Self, crate::YieldProjectionSet)> {
         likelihood.params().validate_free_values(&parameters)?;
         validate_ensemble(&likelihood, &term_name, ensemble.as_ref())?;

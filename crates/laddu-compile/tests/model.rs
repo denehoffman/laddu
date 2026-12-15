@@ -2,7 +2,7 @@
 
 use laddu_compile::{CompileError, CompileOptions, CompiledModel};
 use laddu_expr::{
-    BinaryOp, Expr, ExprNode, complex, event_scalar, parameter,
+    BinaryOp, Expr, ExprNode, Tag, complex, event_scalar, parameter,
     parameters::{ParamError, ParamState, Parameter, ParameterUpdate},
 };
 use num::complex::Complex64;
@@ -72,6 +72,35 @@ fn tag_projection_prunes_unselected_parameters() {
 
     assert!(projected.params().id("selected").is_some());
     assert!(projected.params().id("removed").is_none());
+}
+
+#[test]
+fn nested_projection_uses_the_source_graph_even_after_optimization() {
+    let d0 = Tag::new("D+0+");
+    let d2 = Tag::new("D+2+");
+    let f = Tag::new("f2");
+    let g = Tag::new("other");
+    let line = Expr::from(parameter!("shape")).tagged(&f);
+    let shared = &line + Expr::from(parameter!("background")).tagged(&g);
+    let wave = Expr::from(parameter!("wave"));
+    let amplitude = (&wave * &shared).tagged(&d2) + (2.0 * &shared).tagged(&d0);
+    let model = CompiledModel::from_expr(&amplitude.norm_sqr()).unwrap();
+    let expected = CompiledModel::from_expr(&(&wave * &line).norm_sqr()).unwrap();
+    for selected in [
+        model.project(&(&d2 & &f)).unwrap(),
+        model
+            .project_tags(["D+2+"])
+            .unwrap()
+            .project_tags(["f2"])
+            .unwrap(),
+        model.project(&(&d2 & !&g)).unwrap(),
+    ] {
+        assert_eq!(selected.optimized_digest(), expected.optimized_digest());
+        assert_eq!(selected.params().len(), 2);
+        assert!(selected.params().id("background").is_none());
+        assert!(selected.has_tag("other"));
+        assert!(selected.project_tags(["typo"]).is_err());
+    }
 }
 
 #[test]

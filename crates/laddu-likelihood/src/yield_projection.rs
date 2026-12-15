@@ -200,6 +200,7 @@ pub struct YieldProjection {
 /// Differential cross sections converted from one yield projection.
 #[derive(Clone, Debug)]
 pub struct ComponentYieldProjection {
+    selection: laddu_expr::TagSelection,
     tags: Vec<String>,
     axes: Vec<Vec<f64>>,
     shape: Vec<usize>,
@@ -253,7 +254,11 @@ impl ComponentYieldProjection {
         .with_variance_source(ErrorComponent::GeneratedMcFill, self.generated_source_id)
         .with_draw_order(&self.order)
     }
-    /// Canonical sorted tags defining this coherent model selection.
+    /// Boolean predicate used to compute this component.
+    pub fn selection(&self) -> &laddu_expr::TagSelection {
+        &self.selection
+    }
+    /// Names referenced by the selection, including negated tags.
     pub fn tags(&self) -> &[String] {
         &self.tags
     }
@@ -533,7 +538,7 @@ impl Yield {
     pub fn projection_with_components(
         &self,
         axes: &[Axis],
-        components: &HashMap<String, Vec<String>>,
+        components: &HashMap<String, laddu_expr::TagSelection>,
     ) -> LikelihoodResult<YieldProjection> {
         let request = Projection::new("yield", axes.to_vec())?;
         Ok(self
@@ -557,7 +562,7 @@ impl Yield {
     }
 
     /// Evaluate named central projections with named coherent tag selections.
-    /// Aliases with identical tag sets share one model evaluation.
+    /// Aliases with identical predicates share one model evaluation.
     ///
     /// # Errors
     /// Returns an error for invalid requests, selections, or model evaluation.
@@ -567,7 +572,7 @@ impl Yield {
     pub fn projection_set_with_components(
         &self,
         projections: &[Projection],
-        components: &HashMap<String, Vec<String>>,
+        components: &HashMap<String, laddu_expr::TagSelection>,
     ) -> LikelihoodResult<YieldProjectionSet> {
         self.projection_set_impl(projections, components, false)
     }
@@ -575,7 +580,7 @@ impl Yield {
     pub(crate) fn projection_set_with_totals(
         &self,
         projections: &[Projection],
-        components: &HashMap<String, Vec<String>>,
+        components: &HashMap<String, laddu_expr::TagSelection>,
     ) -> LikelihoodResult<(YieldProjection, YieldProjectionSet)> {
         if projections.is_empty() {
             return Err(invalid("at least one projection is required"));
@@ -599,7 +604,7 @@ impl Yield {
     fn projection_set_impl(
         &self,
         projections: &[Projection],
-        components: &HashMap<String, Vec<String>>,
+        components: &HashMap<String, laddu_expr::TagSelection>,
         scalar_totals: bool,
     ) -> LikelihoodResult<YieldProjectionSet> {
         if projections.is_empty() {
@@ -624,14 +629,14 @@ impl Yield {
         let aliases = components
             .iter()
             .map(|(name, tags)| {
+                let names = tags.names();
                 if name.trim().is_empty()
-                    || tags.is_empty()
-                    || tags.iter().any(|tag| tag.trim().is_empty())
+                    || names.is_empty()
+                    || names.iter().any(|tag| tag.trim().is_empty())
                 {
                     return Err(invalid(format!("invalid component name or tags: `{name}`")));
                 }
-                let tags = CanonicalTags::new(tags);
-                for tag in tags.as_slice() {
+                for tag in names {
                     if !self
                         .likelihood()
                         .intensity_model_has_tag(self.term_name(), tag)?
@@ -641,7 +646,7 @@ impl Yield {
                         )));
                     }
                 }
-                Ok((name.clone(), tags))
+                Ok((name.clone(), tags.clone()))
             })
             .collect::<LikelihoodResult<HashMap<_, _>>>()?;
         let (unique, indexes) = if scalar_totals {
@@ -757,10 +762,9 @@ impl Yield {
         let mut models = std::iter::once(None)
             .chain(selections.into_iter().map(Some))
             .map(|tags| {
-                let evaluator = self.likelihood().intensity_evaluator(
-                    self.term_name(),
-                    tags.as_ref().map(CanonicalTags::as_slice),
-                )?;
+                let evaluator = self
+                    .likelihood()
+                    .intensity_evaluator(self.term_name(), tags.as_ref())?;
                 let local = evaluator.parameters(&parameters)?;
                 Ok(ProjectionModel {
                     tags,
@@ -994,7 +998,8 @@ impl Yield {
                         (
                             name.clone(),
                             ComponentYieldProjection {
-                                tags: tags.as_slice().to_vec(),
+                                selection: tags.clone(),
+                                tags: tags.names().into_iter().map(str::to_owned).collect(),
                                 axes: plan.axes.clone(),
                                 shape: plan.shape.clone(),
                                 bin_volumes: plan.volumes.clone(),
@@ -1123,22 +1128,6 @@ impl Yield {
     }
 }
 
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
-struct CanonicalTags(Vec<String>);
-
-impl CanonicalTags {
-    fn new(tags: &[String]) -> Self {
-        let mut canonical = tags.to_vec();
-        canonical.sort();
-        canonical.dedup();
-        Self(canonical)
-    }
-
-    fn as_slice(&self) -> &[String] {
-        &self.0
-    }
-}
-
 struct BinAssignments {
     indices: Vec<Option<usize>>,
     count: usize,
@@ -1229,7 +1218,7 @@ impl ModelBins {
 }
 
 struct ProjectionModel {
-    tags: Option<CanonicalTags>,
+    tags: Option<laddu_expr::TagSelection>,
     evaluator: crate::likelihood::IntensityEvaluator,
     parameters: Vec<laddu_expr::parameters::ParamValues>,
     accepted: ModelBins,
@@ -1630,9 +1619,9 @@ mod tests {
             .unwrap(),
         ];
         let components = HashMap::from([
-            ("a".into(), vec!["a".into()]),
-            ("alias".into(), vec!["a".into(), "a".into()]),
-            ("coherent".into(), vec!["a".into(), "b".into()]),
+            ("a".into(), laddu_expr::TagSelection::any(["a"])),
+            ("alias".into(), laddu_expr::TagSelection::any(["a", "a"])),
+            ("coherent".into(), laddu_expr::TagSelection::any(["a", "b"])),
         ]);
         let before = execution.host_memory().report().reserved_bytes;
         let traversals = generated.source_traversals();
@@ -1670,10 +1659,10 @@ mod tests {
                 .unwrap(),
         );
         let components = HashMap::from([
-            ("a".into(), vec!["a".into()]),
-            ("a_alias".into(), vec!["a".into(), "a".into()]),
-            ("b".into(), vec!["b".into()]),
-            ("coherent".into(), vec!["b".into(), "a".into()]),
+            ("a".into(), laddu_expr::TagSelection::any(["a"])),
+            ("a_alias".into(), laddu_expr::TagSelection::any(["a", "a"])),
+            ("b".into(), laddu_expr::TagSelection::any(["b"])),
+            ("coherent".into(), laddu_expr::TagSelection::any(["b", "a"])),
         ]);
         let axis = Axis::new(event_scalar("x"), vec![0.0, 0.5, 1.0]).unwrap();
         for samples in [1, 20, 200] {
@@ -1751,8 +1740,8 @@ mod tests {
                 .unwrap(),
         );
         let components = HashMap::from([
-            ("a".into(), vec!["a".into()]),
-            ("coherent".into(), vec!["a".into(), "b".into()]),
+            ("a".into(), laddu_expr::TagSelection::any(["a"])),
+            ("coherent".into(), laddu_expr::TagSelection::any(["a", "b"])),
         ]);
         let requests = [
             Projection::new(

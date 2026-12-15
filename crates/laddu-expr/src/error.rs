@@ -206,6 +206,9 @@ pub enum ParamError {
 /// Structural validation errors for serialized expression graphs.
 #[derive(Clone, Debug, Error, PartialEq, Eq)]
 pub enum ExprGraphError {
+    /// A tag selection referenced an unknown label or an ambiguous operation.
+    #[error("invalid projection: {0}")]
+    Projection(String),
     /// The node and metadata arrays had different lengths.
     #[error("graph metadata length {metadata_len} does not match node length {node_len}")]
     MetadataLength {

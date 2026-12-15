@@ -484,19 +484,26 @@ impl PyModel {
     ///
     /// Parameters
     /// ----------
-    /// tags : sequence of str
-    ///     Projection tags to retain.
+    /// tags : Tag, TagSelection, or sequence of str
+    ///     Use ``wave & resonance`` for a resonance within a wave, ``wave | resonance``
+    ///     for their union and ``wave & ~resonance`` for the rest of the wave.
+    ///     A list of names selects their union. An empty list selects nothing.
     ///
     /// Raises
     /// ------
     /// LadduError
-    ///     If the projected expression cannot be compiled.
-    #[pyo3(signature = (tags, *, exact_solver_seconds=0.0))]
-    fn projection(&self, tags: Vec<String>, exact_solver_seconds: f64) -> PyResult<Self> {
+    ///     If a tag is unknown, the selection splits a nonlinear operation,
+    ///     or the projected expression cannot be compiled.
+    #[pyo3(signature = (tags: "Tag | TagSelection | Sequence[str]", *, exact_solver_seconds=0.0))]
+    fn projection(
+        &self,
+        tags: super::tags::Selection,
+        exact_solver_seconds: f64,
+    ) -> PyResult<Self> {
         Ok(Self::from_compiled(
             self.inner
-                .project_tags_with_options(
-                    tags.iter().map(String::as_str),
+                .project_with_options(
+                    &tags.into_selection(),
                     &compile_options(exact_solver_seconds)?,
                 )
                 .map_err(to_py_err)?,

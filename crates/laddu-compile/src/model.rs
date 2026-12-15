@@ -437,7 +437,7 @@ impl CompiledQuery {
     ///
     /// # Errors
     ///
-    /// Returns [`CompileError`] when no expressions are supplied, parameter
+    /// Returns [`CompileError`](crate::CompileError) when no expressions are supplied, parameter
     /// definitions conflict, or graph optimization fails.
     pub fn from_exprs<I>(exprs: I) -> CompileResult<Self>
     where
@@ -451,7 +451,7 @@ impl CompiledQuery {
     ///
     /// # Errors
     ///
-    /// Returns [`CompileError`] when no expressions are supplied, parameter
+    /// Returns [`CompileError`](crate::CompileError) when no expressions are supplied, parameter
     /// definitions conflict, or graph optimization fails.
     pub fn from_exprs_with_options<I>(exprs: I, options: &CompileOptions) -> CompileResult<Self>
     where
@@ -537,12 +537,14 @@ impl CompiledModel {
         hasher.finish()
     }
 
-    /// Projects the source graph to selected tags and recompiles it.
+    /// Recompile the union of contributions carrying any of these tags.
+    /// An empty list selects nothing. Use [`Self::project`] for intersections
+    /// and exclusions.
     ///
     /// # Errors
     ///
-    /// Returns [`CompileError`](crate::CompileError) when the projected graph
-    /// has conflicting parameter definitions or CAS extraction fails.
+    /// Returns [`CompileError`](crate::CompileError) if a name is unknown,
+    /// the selection is ambiguous, or the projected graph fails to compile.
     pub fn project_tags<'a>(&self, tags: impl IntoIterator<Item = &'a str>) -> CompileResult<Self> {
         self.project_tags_with_options(tags, &CompileOptions::default())
     }
@@ -551,22 +553,54 @@ impl CompiledModel {
     ///
     /// # Errors
     ///
-    /// Returns [`CompileError`] when the projected graph cannot be compiled.
+    /// Returns [`CompileError`](crate::CompileError) when the projected graph cannot be compiled.
     pub fn project_tags_with_options<'a>(
         &self,
         tags: impl IntoIterator<Item = &'a str>,
         options: &CompileOptions,
     ) -> CompileResult<Self> {
-        Self::from_graph_with_options(self.source_graph.project_tags(tags), options)
+        self.project_with_options(&laddu_expr::TagSelection::any(tags), options)
+    }
+
+    /// Compile a Boolean selection on the original amplitude graph.
+    ///
+    /// Each occurrence inherits the tags of its enclosing terms. Selection
+    /// happens before `norm_sqr` so the retained amplitudes interfere.
+    ///
+    /// ```
+    /// use laddu_compile::CompiledModel;
+    /// use laddu_expr::{Expr, Tag};
+    ///
+    /// let wave = Tag::new("D+2+");
+    /// let f = Tag::new("f2(1270)");
+    /// let dynamics = Expr::from(2.0).tagged(&f) + 1.0;
+    /// let model = CompiledModel::from_expr(&dynamics.tagged(&wave).norm_sqr())?;
+    /// let resonance = model.project(&(&wave & &f))?;
+    /// let background = model.project(&(&wave & !&f))?;
+    /// # Ok::<(), laddu_compile::CompileError>(())
+    /// ```
+    ///
+    /// # Errors
+    /// Returns an error for an invalid selection or compilation failure.
+    pub fn project(&self, selection: &laddu_expr::TagSelection) -> CompileResult<Self> {
+        self.project_with_options(selection, &CompileOptions::default())
+    }
+
+    /// Compile a Boolean selection using explicit compiler options.
+    ///
+    /// # Errors
+    /// Returns an error for an invalid selection or compilation failure.
+    pub fn project_with_options(
+        &self,
+        selection: &laddu_expr::TagSelection,
+        options: &CompileOptions,
+    ) -> CompileResult<Self> {
+        Self::from_graph_with_options(self.source_graph.project(selection)?, options)
     }
 
     /// Whether the source expression declares the given selection tag.
     pub fn has_tag(&self, tag: &str) -> bool {
-        (0..self.source_graph.nodes().len()).any(|index| {
-            self.source_graph
-                .metadata(ExprId::from_index(index))
-                .is_some_and(|metadata| metadata.has_tag(tag))
-        })
+        self.source_graph.has_tag(tag)
     }
 
     /// Compiles an expression with default options.
@@ -733,7 +767,7 @@ impl CompiledModel {
     ///
     /// # Errors
     ///
-    /// Returns [`CompileError`] when an update is invalid, unknown, duplicated,
+    /// Returns [`CompileError`](crate::CompileError) when an update is invalid, unknown, duplicated,
     /// leaves parameter definitions in conflict, or compilation fails.
     pub fn with_parameters<N, I>(&self, updates: I) -> CompileResult<Self>
     where
@@ -748,7 +782,7 @@ impl CompiledModel {
     ///
     /// # Errors
     ///
-    /// Returns [`CompileError`] when an update is invalid, unknown, duplicated,
+    /// Returns [`CompileError`](crate::CompileError) when an update is invalid, unknown, duplicated,
     /// leaves parameter definitions in conflict, or compilation fails.
     pub fn with_parameters_with_options<N, I>(
         &self,

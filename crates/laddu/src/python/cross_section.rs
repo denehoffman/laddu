@@ -192,12 +192,12 @@ impl PyCrossSection {
     /// Project one axis group, or a mapping of names to axis groups.
     /// A mapping shares preparation and returns a dictionary; other inputs
     /// return one CrossSectionProjection.
-    #[pyo3(signature = (axes: "Axis | Sequence[Axis] | dict[str, Axis | Sequence[Axis]]", *, components: "dict[str, Sequence[str]] | None" = None))]
+    #[pyo3(signature = (axes: "Axis | Sequence[Axis] | dict[str, Axis | Sequence[Axis]]", *, components: "Mapping[str, Tag | TagSelection | Sequence[str]] | None" = None))]
     fn project<'py>(
         &self,
         py: Python<'py>,
         axes: &Bound<'_, PyAny>,
-        components: Option<HashMap<String, Vec<String>>>,
+        components: Option<HashMap<String, super::tags::Selection>>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let named = axes.hasattr("items")?;
         let requests = if named {
@@ -207,7 +207,7 @@ impl PyCrossSection {
         };
         let results = self
             .inner
-            .project_many(&requests, &components.unwrap_or_default())
+            .project_many(&requests, &super::tags::components(components))
             .map_err(to_py_err)?;
         if !named {
             let (_, inner) = results.into_iter().next().expect("one projection request");
@@ -602,30 +602,30 @@ impl PyYield {
     fn rate_closure(&self) -> PyRateClosure {
         self.rate_closure.clone()
     }
-    #[pyo3(signature = (axes: "Axis | Sequence[Axis]", *, components=None))]
+    #[pyo3(signature = (axes: "Axis | Sequence[Axis]", *, components: "Mapping[str, Tag | TagSelection | Sequence[str]] | None"=None))]
     fn projection(
         &self,
         py: Python<'_>,
         axes: &Bound<'_, PyAny>,
-        components: Option<HashMap<String, Vec<String>>>,
+        components: Option<HashMap<String, super::tags::Selection>>,
     ) -> PyResult<PyYieldProjection> {
         let axes = extract_axes(py, axes)?;
         self.inner
-            .projection_with_components(&axes, &components.unwrap_or_default())
+            .projection_with_components(&axes, &super::tags::components(components))
             .map(Into::into)
             .map_err(to_py_err)
     }
-    #[pyo3(signature = (projections: "dict[str, Axis | Sequence[Axis]]", *, components=None))]
+    #[pyo3(signature = (projections: "dict[str, Axis | Sequence[Axis]]", *, components: "Mapping[str, Tag | TagSelection | Sequence[str]] | None"=None))]
     fn projection_set<'py>(
         &self,
         py: Python<'py>,
         projections: &Bound<'_, PyAny>,
-        components: Option<HashMap<String, Vec<String>>>,
+        components: Option<HashMap<String, super::tags::Selection>>,
     ) -> PyResult<Bound<'py, PyDict>> {
         let projections = extract_projections(py, projections)?;
         let results = self
             .inner
-            .projection_set_with_components(&projections, &components.unwrap_or_default())
+            .projection_set_with_components(&projections, &super::tags::components(components))
             .map_err(to_py_err)?;
         let output = PyDict::new(py);
         for (name, result) in results.iter() {
@@ -739,6 +739,14 @@ impl PyComponentYieldProjection {
         self.inner.generated_draws().to_vec()
     }
     #[getter]
+    /// The complete Boolean selection used to compute the component.
+    fn selection(&self) -> super::tags::PyTagSelection {
+        super::tags::PyTagSelection {
+            inner: self.inner.selection().clone(),
+        }
+    }
+    #[getter]
+    /// Referenced tag names, including negated names.
     fn tags(&self) -> Vec<String> {
         self.inner.tags().to_vec()
     }

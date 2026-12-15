@@ -36,6 +36,49 @@ def fixture() -> tuple[ld.Likelihood, ld.Dataset]:
     return likelihood, generated
 
 
+def test_boolean_selection_in_integrals_yields_and_prepared_cross_sections() -> None:
+    likelihood, generated = fixture()
+    parameters = [1.0, 1.0]
+    signal, background = ld.Tag('signal'), ld.Tag('background')
+    selection = (signal | background) & ~background
+    projected = likelihood.projection('signal', generated_mc=generated, tags=selection)
+    np.testing.assert_allclose(projected.intensities(parameters), [0.0, 1.0, 4.0])
+    integrals = likelihood.intensity_integrals('signal', generated_mc=generated, tags=selection)
+    assert integrals.generated_integral(parameters) == projected.generated_integral(parameters)
+
+    axis = ld.Axis(ld.scalar('x'), edges=[-0.5, 0.5, 2.5])
+    yields = likelihood.yield_context('signal', generated_mc=generated, parameters=parameters)
+    for result in (
+        yields.projection(axis, components={'selected': selection, 'alias': ['signal']}),
+        yields.projection_set({'x': axis}, components={'selected': selection, 'alias': signal})['x'],
+    ):
+        component = result.components['selected']
+        assert component.tags == ['background', 'signal']
+        assert component.selection == selection
+        np.testing.assert_allclose(component.generated, result.components['alias'].generated)
+        np.testing.assert_allclose(component.accepted, result.components['alias'].accepted)
+
+    section = likelihood.cross_section(
+        'signal',
+        generated,
+        ld.Luminosity(2.0, ld.AreaUnit.NANOBARN),
+        parameters,
+        projections={'x': axis},
+        components={'part': signal | background},
+    )
+    # The same component name and referenced tags can encode different selections.
+    for query, expected in (
+        (signal | background, [0.5, 3.25]),
+        (signal & background, [0.0, 0.0]),
+        (selection, [0.0, 1.25]),
+        (signal | background, [0.5, 3.25]),
+    ):
+        value = section.project({'x': axis}, components={'part': query})['x']
+        np.testing.assert_allclose(value.components['part'].central, expected)
+    with pytest.raises(ld.LadduError, match='typo'):
+        yields.projection(axis, components={'bad': ~ld.Tag('typo')})
+
+
 class ProjectionSetTests(unittest.TestCase):
     def test_fitted_projection_uses_generated_intensity_and_bin_width(self) -> None:
         likelihood, generated = fixture()

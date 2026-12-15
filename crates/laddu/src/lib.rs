@@ -53,8 +53,8 @@ pub use laddu_expr::{
     BinaryOp, ColorPreset, ComponentIndex, DisplayColor, Expr, ExprGraph, ExprGraphDotDisplay,
     ExprGraphTreeDisplay, ExprId, ExprIndex, ExprMetadata, ExprNode, ExprNodeKind, ExprShape,
     ExprShapeError, ExprSourceKind, MatrixChecks, NodeSelector, NodeStyle, NodeStyleRule,
-    P4Component, UnaryOp, acos, atan2, block, cis, complex, concatenate, diag, dot,
-    event_p4_component, event_scalar, eye, matmul, matrix, matrix_from_flat, matvec, ones,
+    P4Component, Tag, TagSelection, UnaryOp, acos, atan2, block, cis, complex, concatenate, diag,
+    dot, event_p4_component, event_scalar, eye, matmul, matrix, matrix_from_flat, matvec, ones,
     polar_complex, solve, stack, vector, zeros,
 };
 pub use laddu_runtime::{
@@ -119,9 +119,9 @@ pub mod prelude {
         BinaryOp, ColorPreset, ComponentIndex, DisplayColor, Expr, ExprGraph, ExprGraphDotDisplay,
         ExprGraphTreeDisplay, ExprId, ExprIndex, ExprMetadata, ExprNode, ExprNodeKind, ExprShape,
         ExprShapeError, ExprSourceKind, MatrixChecks, NodeSelector, NodeStyle, NodeStyleRule,
-        P4Component, UnaryOp, acos, atan2, block, cis, complex, concatenate, diag, dot,
-        event_p4_component, event_scalar, eye, matmul, matrix, matrix_from_flat, matvec, ones,
-        polar_complex, solve, stack, vector, zeros,
+        P4Component, Tag, TagSelection, UnaryOp, acos, atan2, block, cis, complex, concatenate,
+        diag, dot, event_p4_component, event_scalar, eye, matmul, matrix, matrix_from_flat, matvec,
+        ones, polar_complex, solve, stack, vector, zeros,
     };
     #[cfg(feature = "fit")]
     pub use laddu_fit::{

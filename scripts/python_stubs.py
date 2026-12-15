@@ -75,6 +75,10 @@ def _signatures(methods: dict[str, ast.FunctionDef]) -> dict[str, list[str]]:
         """Names after the return type identify arguments that must be supplied for this overload."""
         specs.setdefault(name, []).append(_signature(methods[name], result, required=required, **types))
 
+    for owner in ('Tag', 'TagSelection'):
+        for operation in ('__and__', '__or__'):
+            add(f'{owner}.{operation}', 'TagSelection', other='Tag | TagSelection')
+
     optimizer = '_Optimizer | None'
     initial = '_Point | ganesh.VectorInit | None'
     callbacks = {'terminators': 'Sequence[object]', 'observers': 'Sequence[object]'}
@@ -161,12 +165,17 @@ def _signatures(methods: dict[str, ast.FunctionDef]) -> dict[str, list[str]]:
     )
     add('Dataset.weights', '_RealArray')
     add('LikelihoodProjection.weights', '_RealArray', parameters='_Point')
-    add('CrossSection.project', 'CrossSectionProjection', axes='_Axes', components='dict[str, Sequence[str]] | None')
+    add(
+        'CrossSection.project',
+        'CrossSectionProjection',
+        axes='_Axes',
+        components='Mapping[str, Tag | TagSelection | Sequence[str]] | None',
+    )
     add(
         'CrossSection.project',
         'dict[str, CrossSectionProjection]',
         axes='Mapping[str, _Axes]',
-        components='dict[str, Sequence[str]] | None',
+        components='Mapping[str, Tag | TagSelection | Sequence[str]] | None',
     )
     return specs
 

@@ -108,14 +108,26 @@ class ModelEvaluationTests(unittest.TestCase):
             expected, gradient = reference.value_and_gradient(data)
             assert np.isfinite(expected).all()
             np.testing.assert_allclose(ld.Model(expr.project(['source'])).evaluate(data), expected)
-            np.testing.assert_allclose(ld.Model(expr.project(['coefficient'])).evaluate(data), 0.0, atol=1e-14)
+            # A coefficient projection keeps the complete rescattering system
+            # and excludes the separate production background.
+            source = ld.p_vector(s, pole_masses=masses, production=beta, couplings=g, barriers=barriers)
+            pole = ld.f_vector(s, pole_masses=masses, k=k, p=source, phase_space=c)[0]
+            expected_pole, grad_pole = ld.Model(pole).value_and_gradient(data)
+            np.testing.assert_allclose(ld.Model(expr.project(['coefficient'])).evaluate(data), expected_pole)
             for built in (model, ld.Model.from_json(model.to_json())):
                 selected = built.projection(['source'])
                 values, derivatives = selected.value_and_gradient(data)
                 np.testing.assert_allclose(values, expected)
                 np.testing.assert_allclose(derivatives, gradient)
                 np.testing.assert_allclose(built.projection([]).evaluate(data), 0.0, atol=1e-14)
-                np.testing.assert_allclose(built.projection(['coefficient']).evaluate(data), 0.0, atol=1e-14)
+                coefficient = ld.Tag('coefficient')
+                combination = ld.Tag('source') & coefficient
+                for selector in (coefficient, combination):
+                    values, derivatives = built.projection(selector).value_and_gradient(data)
+                    np.testing.assert_allclose(values, expected_pole)
+                    np.testing.assert_allclose(derivatives, grad_pole)
+                remainder = built.projection(ld.Tag('source') & ~coefficient)
+                np.testing.assert_allclose(remainder.evaluate(data), expected - expected_pole, atol=1e-14)
 
             with self.assertRaisesRegex(ld.LadduError, 'tagged K matrix'):
                 ld.f_vector(s, pole_masses=masses, k=k.tagged('K'), p=p, phase_space=c)

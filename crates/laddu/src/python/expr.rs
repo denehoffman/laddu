@@ -802,21 +802,29 @@ impl PyExpr {
     ///
     /// Tags can later be selected with :meth:`project` to isolate matching
     /// contributions from a larger expression graph.
-    fn tagged(&self, tag: String) -> Self {
-        self.inner.clone().tagged(tag).into()
+    #[pyo3(signature = (tag: "str | Tag"))]
+    fn tagged(&self, tag: super::tags::Label) -> PyResult<Self> {
+        Ok(self.inner.clone().tagged(tag.into_tag()?).into())
     }
 
-    /// Project an expression onto contributions carrying any selected tag.
+    /// Project additive terms before forming intensities. Products inherit both factors’ tags.
     ///
     /// Parameters
     /// ----------
-    /// tags : sequence of str
-    ///     Tags retained by the projection.
+    /// tags : Tag, TagSelection, or sequence of str
+    ///     Use ``wave & resonance`` for a resonance within a wave, ``wave | resonance``
+    ///     for their union and ``wave & ~resonance`` for the rest of the wave.
+    ///     A list of names selects their union. An empty list selects nothing.
     ///
     /// Returns
     /// -------
     /// Expr
     ///     Projected symbolic expression.
+    ///
+    /// Raises
+    /// ------
+    /// LadduError
+    ///     If a tag is unknown or the selection splits a nonlinear operation.
     ///
     /// Examples
     /// --------
@@ -824,10 +832,12 @@ impl PyExpr {
     /// >>> signal = ld.parameter("signal").tagged("signal")
     /// >>> background = ld.parameter("background").tagged("background")
     /// >>> projected = (signal + background).project(["signal"])
-    fn project(&self, tags: Vec<String>) -> Self {
+    #[pyo3(signature = (tags: "Tag | TagSelection | Sequence[str]"))]
+    fn project(&self, tags: super::tags::Selection) -> PyResult<Self> {
         self.inner
-            .project_tags(tags.iter().map(String::as_str))
-            .into()
+            .project(&tags.into_selection())
+            .map(Into::into)
+            .map_err(to_py_err)
     }
 
     #[getter]

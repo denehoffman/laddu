@@ -71,7 +71,7 @@ pub struct CrossSection {
 #[derive(Clone)]
 struct PreparedProjections {
     requests: Vec<(String, ProjectionKey)>,
-    components: HashMap<String, Vec<String>>,
+    components: HashMap<String, laddu_expr::TagSelection>,
     results: Vec<(String, CrossSectionProjection)>,
 }
 
@@ -158,7 +158,7 @@ impl CrossSection {
         parameters: Vec<f64>,
         ensemble: Option<Ensemble>,
         projections: &[Projection],
-        components: &HashMap<String, Vec<String>>,
+        components: &HashMap<String, laddu_expr::TagSelection>,
     ) -> LikelihoodResult<Self> {
         let (yields, projected) = Yield::with_projections(
             likelihood,
@@ -241,7 +241,7 @@ impl CrossSection {
     pub fn project(
         &self,
         axes: &[Axis],
-        components: &HashMap<String, Vec<String>>,
+        components: &HashMap<String, laddu_expr::TagSelection>,
     ) -> LikelihoodResult<CrossSectionProjection> {
         let request = Projection::new("cross_section", axes.to_vec())?;
         Ok(self.project_many(&[request], components)?.remove(0).1)
@@ -254,7 +254,7 @@ impl CrossSection {
     pub fn project_many(
         &self,
         projections: &[Projection],
-        components: &HashMap<String, Vec<String>>,
+        components: &HashMap<String, laddu_expr::TagSelection>,
     ) -> LikelihoodResult<Vec<(String, CrossSectionProjection)>> {
         if projections.is_empty() {
             return Err(invalid("at least one projection is required"));
@@ -531,7 +531,7 @@ impl Likelihood {
         parameters: Vec<f64>,
         ensemble: Option<Ensemble>,
         projections: &[Projection],
-        components: &HashMap<String, Vec<String>>,
+        components: &HashMap<String, laddu_expr::TagSelection>,
     ) -> LikelihoodResult<CrossSection> {
         CrossSection::new_with_projections(
             Arc::clone(self),
@@ -618,7 +618,10 @@ mod tests {
             vec![Axis::new(event_scalar("x"), vec![-0.5, 0.5]).unwrap()],
         )
         .unwrap()];
-        let components = HashMap::from([("signal".to_owned(), vec!["signal".to_owned()])]);
+        let components = HashMap::from([(
+            "signal".to_owned(),
+            laddu_expr::TagSelection::any(["signal"]),
+        )]);
         let luminosity = Luminosity::new(2.0, AreaUnit::Nanobarn).unwrap();
         let separate = likelihood
             .cross_section(
@@ -833,7 +836,10 @@ mod tests {
             vec![Axis::new(0.0.into(), vec![-0.5, 0.5]).unwrap()],
         )
         .unwrap()];
-        let components = HashMap::from([("signal".to_owned(), vec!["signal".to_owned()])]);
+        let components = HashMap::from([(
+            "signal".to_owned(),
+            laddu_expr::TagSelection::any(["signal"]),
+        )]);
         let luminosity = Luminosity::new(1.0, AreaUnit::Nanobarn).unwrap();
         let generated = dataset(&[(0.0, 1e16), (0.0, 1.0), (0.0, -1e16), (0.0, 1.0)]);
         let prepared = likelihood
@@ -977,9 +983,9 @@ mod tests {
             .project(
                 &[axis],
                 &HashMap::from([
-                    ("a".into(), vec!["a".into()]),
-                    ("b".into(), vec!["b".into()]),
-                    ("coherent".into(), vec!["a".into(), "b".into()]),
+                    ("a".into(), laddu_expr::TagSelection::any(["a"])),
+                    ("b".into(), laddu_expr::TagSelection::any(["b"])),
+                    ("coherent".into(), laddu_expr::TagSelection::any(["a", "b"])),
                 ]),
             )
             .unwrap();

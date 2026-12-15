@@ -9,7 +9,9 @@ mod expression;
 mod linear_algebra;
 /// Parameter definitions, layouts, registries, and concrete values.
 pub mod parameters;
+mod tags;
 mod visualization;
+pub use tags::{Tag, TagSelection};
 
 pub use error::{ExprError, ExprGraphError, ExprResult, ExprShapeError, ParamError, ParamResult};
 pub use expr_index::ExprIndex;

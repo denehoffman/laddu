@@ -839,7 +839,7 @@ impl PyLikelihood {
         Ok(inner.into())
     }
 
-    #[pyo3(signature = (term_name, generated_mc, luminosity, parameters, *, ensemble=None, projections: "dict[str, Axis | Sequence[Axis]] | None"=None, components: "dict[str, Sequence[str]] | None" = None))]
+    #[pyo3(signature = (term_name, generated_mc, luminosity, parameters, *, ensemble=None, projections: "dict[str, Axis | Sequence[Axis]] | None"=None, components: "Mapping[str, Tag | TagSelection | Sequence[str]] | None" = None))]
     /// Fitted generated-MC intensity divided by luminosity. Requires an extended term.
     /// Supplying named projections shares their evaluation with the scalar total;
     /// matching `CrossSection.project` requests reuse those retained outputs.
@@ -853,7 +853,7 @@ impl PyLikelihood {
         parameters: &Bound<'_, PyAny>,
         ensemble: Option<&PyEnsemble>,
         projections: Option<&Bound<'_, PyAny>>,
-        components: Option<HashMap<String, Vec<String>>>,
+        components: Option<HashMap<String, super::tags::Selection>>,
     ) -> PyResult<PyCrossSection> {
         let parameters = free_values(&self.inner, parameters)?;
         if let Some(projections) = projections {
@@ -867,7 +867,7 @@ impl PyLikelihood {
                     parameters,
                     ensemble.map(|value| value.inner.clone()),
                     &requests,
-                    &components.unwrap_or_default(),
+                    &super::tags::components(components),
                 )
                 .map(|inner| PyCrossSection { inner })
                 .map_err(to_py_err);
@@ -887,7 +887,7 @@ impl PyLikelihood {
             .map_err(to_py_err)
     }
 
-    #[pyo3(signature = (term_name, *, generated_mc, tags=None))]
+    #[pyo3(signature = (term_name, *, generated_mc, tags: "Tag | TagSelection | Sequence[str] | None"=None))]
     /// Prepare raw accepted and generated intensity integrals.
     ///
     /// Parameters
@@ -896,8 +896,8 @@ impl PyLikelihood {
     ///     Name assigned when constructing the likelihood term.
     /// generated_mc : Dataset
     ///     Generated Monte Carlo sample before detector acceptance.
-    /// tags : sequence of str, optional
-    ///     Model contribution tags to retain. By default the full model is used.
+    /// tags : Tag, TagSelection, or sequence of str, optional
+    ///     Combine tags with ``&``, ``|`` and ``~``. A list of names selects their union. By default the full model is used.
     ///
     /// Returns
     /// -------
@@ -912,13 +912,13 @@ impl PyLikelihood {
         &self,
         term_name: &str,
         generated_mc: &PyDataset,
-        tags: Option<Vec<String>>,
+        tags: Option<super::tags::Selection>,
     ) -> PyResult<PyIntensityIntegrals> {
         let inner = match tags {
             Some(tags) => self.inner.intensity_integrals_with_tags(
                 term_name,
                 &generated_mc.inner,
-                tags.iter().map(String::as_str),
+                tags.into_selection(),
             ),
             None => self
                 .inner
@@ -939,8 +939,8 @@ impl PyLikelihood {
     ///     Name assigned when constructing the likelihood term.
     /// generated_mc : Dataset
     ///     Generated Monte Carlo events on which to evaluate weights.
-    /// tags : sequence of str
-    ///     Model contribution tags to retain.
+    /// tags : Tag, TagSelection, or sequence of str
+    ///     Combine tags with ``&``, ``|`` and ``~``. A list of names selects their union.
     ///
     /// Returns
     /// -------
@@ -951,20 +951,16 @@ impl PyLikelihood {
     /// ------
     /// LadduError
     ///     If the term is unknown, cannot be projected, or schemas mismatch.
-    #[pyo3(signature = (term_name, *, generated_mc, tags))]
+    #[pyo3(signature = (term_name, *, generated_mc, tags: "Tag | TagSelection | Sequence[str]"))]
     fn projection(
         &self,
         term_name: &str,
         generated_mc: &PyDataset,
-        tags: Vec<String>,
+        tags: super::tags::Selection,
     ) -> PyResult<PyLikelihoodProjection> {
         let inner = self
             .inner
-            .projection(
-                term_name,
-                &generated_mc.inner,
-                tags.iter().map(String::as_str),
-            )
+            .projection(term_name, &generated_mc.inner, tags.into_selection())
             .map_err(to_py_err)?;
         Ok(PyLikelihoodProjection {
             inner,

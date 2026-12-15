@@ -71,7 +71,10 @@ projection = likelihood.projection(
 projection_weights = projection.weights(fit.values)
 ```
 
-The two tagged waves interfere in this projection. `FitResult` exposes stable
+The two tagged waves interfere in this projection. Pass a {doc}`Boolean tag
+selection <tag-projections>` to `tags` to narrow the projection further.
+
+`FitResult` exposes stable
 fields such as `values`, `parameter_names`, `objective`, `converged`, and
 `diagnostics`. `covariance` and `standard_errors` are available when the chosen
 optimizer computed them. They include the factor of two appropriate to the

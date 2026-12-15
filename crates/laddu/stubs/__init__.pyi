@@ -521,9 +521,17 @@ class ComponentYieldProjection:
     def generated_estimate(self, /) -> BinnedEstimate: ...
     def generated_histogram(self, /) -> YieldHistogramView: ...
     @property
+    def selection(self, /) -> TagSelection:
+        """
+        The complete Boolean selection used to compute the component.
+        """
+    @property
     def shape(self, /) -> list[int]: ...
     @property
-    def tags(self, /) -> list[str]: ...
+    def tags(self, /) -> list[str]:
+        """
+        Referenced tag names, including negated names.
+        """
     @property
     def validity(self, /) -> list[str]: ...
 
@@ -541,9 +549,9 @@ class CrossSection:
     @property
     def generated_integral(self, /) -> Estimate | None: ...
     @overload
-    def project(self: Self, /, axes: _Axes, *, components: dict[str, Sequence[str]] | None=None) -> CrossSectionProjection: ...
+    def project(self: Self, /, axes: _Axes, *, components: Mapping[str, Tag | TagSelection | Sequence[str]] | None=None) -> CrossSectionProjection: ...
     @overload
-    def project(self: Self, /, axes: Mapping[str, _Axes], *, components: dict[str, Sequence[str]] | None=None) -> dict[str, CrossSectionProjection]:
+    def project(self: Self, /, axes: Mapping[str, _Axes], *, components: Mapping[str, Tag | TagSelection | Sequence[str]] | None=None) -> dict[str, CrossSectionProjection]:
         """
         Project one axis group, or a mapping of names to axis groups.
         A mapping shares preparation and returns a dictionary; other inputs
@@ -1490,19 +1498,26 @@ class Expr:
         The retained subsystems stay in their original order. Tracing out all
         subsystems returns a 1-by-1 matrix.
         """
-    def project(self, /, tags: SupportsGetItem[int, str]) -> Expr:
+    def project(self, /, tags: "Tag | TagSelection | Sequence[str]") -> Expr:
         """
-        Project an expression onto contributions carrying any selected tag.
+        Project additive terms before forming intensities. Products inherit both factors’ tags.
 
         Parameters
         ----------
-        tags : sequence of str
-            Tags retained by the projection.
+        tags : Tag, TagSelection, or sequence of str
+            Use ``wave & resonance`` for a resonance within a wave, ``wave | resonance``
+            for their union and ``wave & ~resonance`` for the rest of the wave.
+            A list of names selects their union. An empty list selects nothing.
 
         Returns
         -------
         Expr
             Projected symbolic expression.
+
+        Raises
+        ------
+        LadduError
+            If a tag is unknown or the selection splits a nonlinear operation.
 
         Examples
         --------
@@ -1573,7 +1588,7 @@ class Expr:
         -------
         None
         """
-    def tagged(self, /, tag: str) -> Expr:
+    def tagged(self, /, tag: "str | Tag") -> Expr:
         """
         Attach a projection tag to the root node of this expression.
 
@@ -2942,7 +2957,7 @@ class Likelihood:
         With ``partial=True``, return a BootstrapFitResult with successful and failed
         records. Domain errors and nonconvergence are retained per replica.
         """
-    def cross_section(self, /, term_name: str, generated_mc: Dataset, luminosity: Luminosity, parameters: Any, *, ensemble: Ensemble | None = None, projections: "dict[str, Axis | Sequence[Axis]] | None" = None, components: "dict[str, Sequence[str]] | None" = None) -> CrossSection:
+    def cross_section(self, /, term_name: str, generated_mc: Dataset, luminosity: Luminosity, parameters: Any, *, ensemble: Ensemble | None = None, projections: "dict[str, Axis | Sequence[Axis]] | None" = None, components: "Mapping[str, Tag | TagSelection | Sequence[str]] | None" = None) -> CrossSection:
         """
         Fitted generated-MC intensity divided by luminosity. Requires an extended term.
         Supplying named projections shares their evaluation with the scalar total;
@@ -2983,7 +2998,7 @@ class Likelihood:
         The first restart uses initial when supplied. Parallel restarts use
         L-BFGS-B and accept ganesh.MaxSteps terminators.
         """
-    def intensity_integrals(self, /, term_name: str, *, generated_mc: Dataset, tags: SupportsGetItem[int, str] | None = None) -> IntensityIntegrals:
+    def intensity_integrals(self, /, term_name: str, *, generated_mc: Dataset, tags: "Tag | TagSelection | Sequence[str] | None" = None) -> IntensityIntegrals:
         """
         Prepare raw accepted and generated intensity integrals.
 
@@ -2993,8 +3008,8 @@ class Likelihood:
             Name assigned when constructing the likelihood term.
         generated_mc : Dataset
             Generated Monte Carlo sample before detector acceptance.
-        tags : sequence of str, optional
-            Model contribution tags to retain. By default the full model is used.
+        tags : Tag, TagSelection, or sequence of str, optional
+            Combine tags with ``&``, ``|`` and ``~``. A list of names selects their union. By default the full model is used.
 
         Returns
         -------
@@ -3030,7 +3045,7 @@ class Likelihood:
         Optional L-BFGS-B terminators or MaxSteps apply to each conditional
         minimization in addition to the default stopping criteria.
         """
-    def projection(self, /, term_name: str, *, generated_mc: Dataset, tags: SupportsGetItem[int, str]) -> LikelihoodProjection:
+    def projection(self, /, term_name: str, *, generated_mc: Dataset, tags: "Tag | TagSelection | Sequence[str]") -> LikelihoodProjection:
         """
         Create a tagged projection for a model-backed term.
 
@@ -3040,8 +3055,8 @@ class Likelihood:
             Name assigned when constructing the likelihood term.
         generated_mc : Dataset
             Generated Monte Carlo events on which to evaluate weights.
-        tags : sequence of str
-            Model contribution tags to retain.
+        tags : Tag, TagSelection, or sequence of str
+            Combine tags with ``&``, ``|`` and ``~``. A list of names selects their union.
 
         Returns
         -------
@@ -3714,19 +3729,22 @@ class Model:
         away. The dictionary is a detached snapshot and its records are immutable.
         Evaluation and gradient ordering still follow :attr:`parameter_names`.
         """
-    def projection(self, /, tags: SupportsGetItem[int, str], *, exact_solver_seconds: SupportsFloat | SupportsIndex = 0.0) -> Model:
+    def projection(self, /, tags: "Tag | TagSelection | Sequence[str]", *, exact_solver_seconds: SupportsFloat | SupportsIndex = 0.0) -> Model:
         """
         Compile a model containing only expression contributions with selected tags.
 
         Parameters
         ----------
-        tags : sequence of str
-            Projection tags to retain.
+        tags : Tag, TagSelection, or sequence of str
+            Use ``wave & resonance`` for a resonance within a wave, ``wave | resonance``
+            for their union and ``wave & ~resonance`` for the rest of the wave.
+            A list of names selects their union. An empty list selects nothing.
 
         Raises
         ------
         LadduError
-            If the projected expression cannot be compiled.
+            If a tag is unknown, the selection splits a nonlinear operation,
+            or the projected expression cannot be compiled.
         """
     def sample_parameters(self, /, *, seed: SupportsIndex = 0) -> list[float]:
         """
@@ -5191,6 +5209,70 @@ class Statistics:
         """
 
 @final
+class Tag:
+    """
+    A literal, case-sensitive contribution label.
+
+    Attach a tag with ``amplitude.tagged(tag)``. Combine tags with ``&``,
+    ``|`` and ``~`` to select terms at projection time.
+    """
+    def __and__(self: Self, other: Tag | TagSelection, /) -> TagSelection: ...
+    def __bool__(self, /) -> bool: ...
+    def __eq__(self, value: object, /) -> bool: ...
+    def __hash__(self, /) -> int: ...
+    def __invert__(self, /) -> TagSelection: ...
+    def __ne__(self, value: object, /) -> bool: ...
+    def __new__(cls, /, name: str) -> Tag: ...
+    def __or__(self: Self, other: Tag | TagSelection, /) -> TagSelection: ...
+    def __repr__(self, /) -> str: ...
+    @staticmethod
+    def from_json(json: str) -> Tag:
+        """
+        Restore a tag from JSON.
+        """
+    @property
+    def name(self, /) -> str:
+        """
+        Literal name stored on the expression.
+        """
+    def to_json(self, /) -> str:
+        """
+        Serialize the tag to JSON.
+        """
+
+@final
+class TagSelection:
+    """
+    An immutable Boolean expression built from :class:`Tag` objects.
+
+    A term is kept if its own and inherited tags satisfy this expression.
+    For example, ``model.projection(wave & ~background)`` keeps all
+    contributions in the wave except its background.
+    """
+    def __and__(self: Self, other: Tag | TagSelection, /) -> TagSelection: ...
+    def __bool__(self, /) -> bool: ...
+    def __eq__(self, value: object, /) -> bool: ...
+    def __hash__(self, /) -> int: ...
+    def __invert__(self, /) -> TagSelection: ...
+    def __ne__(self, value: object, /) -> bool: ...
+    def __or__(self: Self, other: Tag | TagSelection, /) -> TagSelection: ...
+    def __repr__(self, /) -> str: ...
+    @staticmethod
+    def from_json(json: str) -> TagSelection:
+        """
+        Construct an object from a JSON string.
+        """
+    @property
+    def names(self, /) -> list[str]:
+        """
+        Sorted names mentioned by this selector, including exclusions.
+        """
+    def to_json(self, /) -> str:
+        """
+        Serialize this object to a JSON string.
+        """
+
+@final
 class Vec3:
     """
     A symbolic Cartesian three-vector.
@@ -5736,8 +5818,8 @@ class Yield:
     def has_absolute_rate(self, /) -> bool: ...
     @property
     def parameters(self, /) -> list[float]: ...
-    def projection(self, /, axes: "Axis | Sequence[Axis]", *, components: dict[str, SupportsGetItem[int, str]] | None = None) -> YieldProjection: ...
-    def projection_set(self, /, projections: "dict[str, Axis | Sequence[Axis]]", *, components: dict[str, SupportsGetItem[int, str]] | None = None) -> dict: ...
+    def projection(self, /, axes: "Axis | Sequence[Axis]", *, components: "Mapping[str, Tag | TagSelection | Sequence[str]] | None" = None) -> YieldProjection: ...
+    def projection_set(self, /, projections: "dict[str, Axis | Sequence[Axis]]", *, components: "Mapping[str, Tag | TagSelection | Sequence[str]] | None" = None) -> dict: ...
     def rate_closure(self, /) -> RateClosure: ...
     def selected_yield(self, /) -> Estimate: ...
     @property
