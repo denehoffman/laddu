@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.35.0](https://github.com/denehoffman/laddu/compare/v0.34.1...v0.35.0) (2026-12-15)
+
+
+### ⚠ BREAKING CHANGES
+
+* **expr:** Unknown labels and ambiguous nonlinear projections now fail. Untagged summands follow the selector. Expression projections return Result, and named Rust components use TagSelection.
+
+### Features
+
+* **expr:** Project nested amplitude tags with Boolean selectors ([1fe084e](https://github.com/denehoffman/laddu/commit/1fe084e80b2ca8f68f216976f3e1c4f44a9174ab))
+
 ## [0.34.1](https://github.com/denehoffman/laddu/compare/v0.34.0...v0.34.1) (2026-12-14)
 
 
