@@ -462,8 +462,9 @@ second_coupling = ld.cparameter(
     periodic=(False, True),
 )
 
-reference_wave = line_shape.tagged("reference")
-second_wave = (second_coupling * angular).tagged("second")
+reference, second = ld.Tag("reference"), ld.Tag("second")
+reference_wave = line_shape.tagged(reference)
+second_wave = (second_coupling * angular).tagged(second)
 
 amplitude = reference_wave + second_wave
 intensity = amplitude.norm_sqr()
@@ -478,13 +479,19 @@ Amplitudes leading to the same observed quantum state add coherently before
 `norm_sqr`. Orthogonal unobserved states contribute separate intensities that
 are added incoherently.
 
-Use a list to project the union of the two tagged amplitudes, preserving
-their mutual interference. For a resonance within a wave, combine
-`ld.Tag` objects with `&`. See {doc}`tag-projections` for worked examples.
+Use `Expr.project` to get another expression or `Model.projection` to get
+a compiled model. Both select amplitudes **before** squaring. The union
+`reference | second` keeps the interference between the waves.
 
 ```python
-selected_intensity = intensity.project(["reference", "second"])
+selected_intensity = intensity.project(reference | second)
+second_model = model.projection(second)
 ```
+
+Each term inherits the tags of its enclosing expressions. If a wave
+contains several resonances, tag each line shape and then the whole wave.
+Use `wave & resonance` to keep one resonance in that wave or
+`wave & ~resonance` to keep the rest. See {doc}`tag-projections`.
 
 ## Inspect a model before fitting
 

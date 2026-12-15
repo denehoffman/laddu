@@ -8,8 +8,11 @@ use pyo3::{
 
 /// A literal, case-sensitive contribution label.
 ///
-/// Attach a tag with ``amplitude.tagged(tag)``. Combine tags with ``&``,
-/// ``|`` and ``~`` to select terms at projection time.
+/// Attach a tag with ``amplitude.tagged(tag)``. All contributions inside
+/// the amplitude inherit it and keep their own labels. Tags with the
+/// same name compare equal. Blank names raise ``ValueError``.
+///
+/// Combine tags with ``&``, ``|`` and ``~`` to build a :class:`TagSelection`.
 #[pyclass(name = "Tag", module = "laddu", frozen, eq, hash, from_py_object)]
 #[derive(Clone, Eq, PartialEq, Hash)]
 pub struct PyTag {
@@ -53,8 +56,12 @@ impl PyTag {
 /// An immutable Boolean expression built from :class:`Tag` objects.
 ///
 /// A term is kept if its own and inherited tags satisfy this expression.
-/// For example, ``model.projection(wave & ~background)`` keeps all
-/// contributions in the wave except its background.
+/// Use ``wave & resonance`` for the intersection, ``wave | resonance`` for
+/// the union and ``wave & ~resonance`` for the rest of the wave. Python's
+/// ``and``, ``or`` and ``not`` raise ``TypeError`` on tags and selections.
+///
+/// Every referenced label must exist in the model, including labels
+/// under ``~``. A valid selection with no matching contributions gives zero.
 #[pyclass(
     name = "TagSelection",
     module = "laddu",

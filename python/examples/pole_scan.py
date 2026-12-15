@@ -31,10 +31,12 @@ PION = ld.particles.PI_PLUS.mass
 KAON = ld.particles.K_PLUS.mass
 THRESHOLD = 2 * KAON
 WINDOW = (POLE - 0.004, POLE + 0.004)
+SOURCE = ld.Tag('production')
+POLE_TERM = ld.Tag('pole')
 
 
-def pion_amplitude() -> ld.Model:
-    """An S-wave model with one pole, two channels and no backgrounds."""
+def pion_amplitude(*, background: ld.Expr | None = None) -> ld.Model:
+    """An S-wave model with one pole, two channels and an optional production background."""
     s = ld.scalar('mass') ** 2
     poles = ld.vector([POLE])
     g_k = ld.parameter('g_K', initial=G_K, bounds=(0.0, 0.6))
@@ -44,7 +46,14 @@ def pion_amplitude() -> ld.Model:
     c_k = ld.chew_mandelstam(s, mass1=KAON, mass2=KAON)
     c = ld.matrix([[c_pi, 0.0], [0.0, c_k]])
     k = ld.k_matrix(s, pole_masses=poles, couplings=g, barriers=barriers)
-    p = ld.p_vector(s, pole_masses=poles, couplings=g, barriers=barriers, production=ld.vector([1.0]))
+    p = ld.p_vector(
+        s,
+        pole_masses=poles,
+        couplings=g,
+        barriers=barriers,
+        production=ld.vector([1.0]).tagged(POLE_TERM),
+        background=background,
+    ).tagged(SOURCE)
     f = ld.f_vector(s, pole_masses=poles, k=k, p=p, phase_space=c)
     return ld.Model(f[0])
 

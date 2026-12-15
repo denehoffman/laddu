@@ -65,7 +65,8 @@ for the efficiency, applying it a second time biases the fit.
 
 ## Tag the amplitudes and fit their sum
 
-`.tagged(...)` gives each contribution a name you can select later.
+Create one `ld.Tag` per wave and attach it to the amplitude with
+`.tagged(...)`. Keep the tags to select the same waves after fitting.
 Fixing the reference amplitude to one sets the overall phase and scale.
 Squaring the sum retains interference.
 
@@ -94,6 +95,11 @@ weight.
 :end-at: scale = len(data)
 :dedent: 4
 ```
+
+`s_tag | p_tag` keeps both amplitudes inside the same `norm_sqr()`.
+Subtracting the two single-wave intensities leaves the interference.
+An intersection (`s_tag & p_tag`) would give zero here because no term
+carries both labels. See {doc}`tag-projections` for a case where labels overlap.
 
 `NLL` estimates a shape. Multiply every component by the **same** scale
 so that the full prediction sums to the observed count. Normalizing

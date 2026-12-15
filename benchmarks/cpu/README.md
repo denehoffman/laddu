@@ -209,10 +209,10 @@ Use `--size small --batch-profile --repeats 1` for a separate diagnostic that
 times cache construction and parameter evaluation on the first accepted batch
 (at most 8,192 events), individually for the full model and each component.
 Component-plan preparation and bin accumulation are outside these timers.
-Projection sets already deduplicate axes and canonical tags and read each source
-once; projection count changes accumulation work, rather than multiplying event
-evaluation. Diagnostic runs add work and must be excluded from workflow and RSS
-comparisons.
+Projection sets deduplicate axes and identical `TagSelection` values and read
+each source once. Adding projections changes the accumulation work while
+reusing event evaluations. Exclude the extra work of diagnostic runs from
+workflow and RSS comparisons.
 
 Use `--verify-blocks` for a separate correctness diagnostic. At identical fitted
 central parameters and real paired bootstrap draws, it compares parallel block

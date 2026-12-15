@@ -1,6 +1,15 @@
 # Projection performance workloads
 
-The projection benchmark compares the public `CrossSection::projection_set` behavior with repeated `CrossSection::differential` calls. Multiple axes in one `differential` call still mean one joint differential cross section; separate named entries in a projection set are independent cross sections that share prepared intensity work.
+The projection benchmark compares `CrossSection::project_many` with repeated
+`CrossSection::project` calls. Multiple axes in one `project` call define a
+joint differential cross section. Separate named entries in `project_many`
+share the prepared intensity evaluation.
+
+Both methods take a map of component names to `TagSelection` values. The
+benchmark includes two names for the same signal selection. These share
+one evaluation because repeating a label in `TagSelection::any` leaves the
+union unchanged. Two selections such as `a & b` and `a | b` mention the
+same labels but require different projections. See {doc}`../tutorials/tag-projections`.
 
 ## Fast benchmark
 

@@ -190,8 +190,14 @@ impl PyCrossSection {
     }
 
     /// Project one axis group, or a mapping of names to axis groups.
-    /// A mapping shares preparation and returns a dictionary; other inputs
-    /// return one CrossSectionProjection.
+    ///
+    /// A mapping shares preparation and returns a dictionary. Other inputs
+    /// return one :class:`CrossSectionProjection`.
+    ///
+    /// Map each output name in ``components`` to a :class:`Tag`, a
+    /// :class:`TagSelection` or a nonempty list of tag names (their union).
+    /// Each label must exist in every projected period. Components can
+    /// overlap or interfere, so their sum can differ from the full total.
     #[pyo3(signature = (axes: "Axis | Sequence[Axis] | dict[str, Axis | Sequence[Axis]]", *, components: "Mapping[str, Tag | TagSelection | Sequence[str]] | None" = None))]
     fn project<'py>(
         &self,
@@ -602,6 +608,12 @@ impl PyYield {
     fn rate_closure(&self) -> PyRateClosure {
         self.rate_closure.clone()
     }
+    /// Bin observed and fitted yields on one joint grid.
+    ///
+    /// Map each output name in ``components`` to a :class:`Tag`, a
+    /// :class:`TagSelection` or a nonempty list of tag names (their union).
+    /// Components select model contributions for the accepted and generated
+    /// samples. The observed yield is unchanged.
     #[pyo3(signature = (axes: "Axis | Sequence[Axis]", *, components: "Mapping[str, Tag | TagSelection | Sequence[str]] | None"=None))]
     fn projection(
         &self,
@@ -615,6 +627,8 @@ impl PyYield {
             .map(Into::into)
             .map_err(to_py_err)
     }
+    /// Apply the same component selections as :meth:`projection` to each
+    /// named axis group and return the projections by name.
     #[pyo3(signature = (projections: "dict[str, Axis | Sequence[Axis]]", *, components: "Mapping[str, Tag | TagSelection | Sequence[str]] | None"=None))]
     fn projection_set<'py>(
         &self,

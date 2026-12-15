@@ -554,8 +554,14 @@ class CrossSection:
     def project(self: Self, /, axes: Mapping[str, _Axes], *, components: Mapping[str, Tag | TagSelection | Sequence[str]] | None=None) -> dict[str, CrossSectionProjection]:
         """
         Project one axis group, or a mapping of names to axis groups.
-        A mapping shares preparation and returns a dictionary; other inputs
-        return one CrossSectionProjection.
+
+        A mapping shares preparation and returns a dictionary. Other inputs
+        return one :class:`CrossSectionProjection`.
+
+        Map each output name in ``components`` to a :class:`Tag`, a
+        :class:`TagSelection` or a nonempty list of tag names (their union).
+        Each label must exist in every projected period. Components can
+        overlap or interfere, so their sum can differ from the full total.
         """
     @property
     def rate_closure(self, /) -> RateClosure | None: ...
@@ -1500,7 +1506,10 @@ class Expr:
         """
     def project(self, /, tags: "Tag | TagSelection | Sequence[str]") -> Expr:
         """
-        Project additive terms before forming intensities. Products inherit both factors’ tags.
+        Select terms before forming each coherent intensity with ``norm_sqr()``.
+
+        Products carry the labels of both factors. An untagged factor stays
+        with its term. An untagged summand matches ``~signal`` but fails ``signal``.
 
         Parameters
         ----------
@@ -1517,14 +1526,17 @@ class Expr:
         Raises
         ------
         LadduError
-            If a tag is unknown or the selection splits a nonlinear operation.
+            If a tag is unknown, the selection splits a nonlinear operation,
+            or it targets a tag in a denominator or solve matrix.
 
         Examples
         --------
         >>> import laddu as ld
-        >>> signal = ld.parameter("signal").tagged("signal")
-        >>> background = ld.parameter("background").tagged("background")
-        >>> projected = (signal + background).project(["signal"])
+        >>> wave, pole = ld.Tag("wave"), ld.Tag("pole")
+        >>> amplitude = (ld.Expr(2j).tagged(pole) + 3).tagged(wave)
+        >>> signal = amplitude.project(wave & pole)
+        >>> ld.Model(signal.norm_sqr()).evaluate(real=True)
+        4.0
         """
     def projector(self, /) -> Expr:
         """
@@ -1590,10 +1602,10 @@ class Expr:
         """
     def tagged(self, /, tag: "str | Tag") -> Expr:
         """
-        Attach a projection tag to the root node of this expression.
+        Label every contribution in this expression with a string or a :class:`Tag`.
 
-        Tags can later be selected with :meth:`project` to isolate matching
-        contributions from a larger expression graph.
+        Inner labels remain selectable. Call ``tagged`` again to attach
+        another label, then combine labels when calling :meth:`project`.
         """
     def to_json(self, /) -> str:
         """
@@ -2960,8 +2972,11 @@ class Likelihood:
     def cross_section(self, /, term_name: str, generated_mc: Dataset, luminosity: Luminosity, parameters: Any, *, ensemble: Ensemble | None = None, projections: "dict[str, Axis | Sequence[Axis]] | None" = None, components: "Mapping[str, Tag | TagSelection | Sequence[str]] | None" = None) -> CrossSection:
         """
         Fitted generated-MC intensity divided by luminosity. Requires an extended term.
-        Supplying named projections shares their evaluation with the scalar total;
-        matching `CrossSection.project` requests reuse those retained outputs.
+
+        Supply ``projections`` to prepare named axis groups alongside the total.
+        With these groups, ``components`` can map output names to tags, Boolean
+        selections or lists of tag names. Matching :meth:`CrossSection.project`
+        requests reuse the prepared results.
         """
     @property
     def default_parameters(self, /) -> list[float]:
@@ -3009,7 +3024,9 @@ class Likelihood:
         generated_mc : Dataset
             Generated Monte Carlo sample before detector acceptance.
         tags : Tag, TagSelection, or sequence of str, optional
-            Combine tags with ``&``, ``|`` and ``~``. A list of names selects their union. By default the full model is used.
+            Apply the same selection to both integrals. Omit ``tags`` for the
+            full model. A list of names selects their union, and an empty
+            list selects nothing. See :class:`TagSelection` for Boolean operators.
 
         Returns
         -------
@@ -3047,7 +3064,10 @@ class Likelihood:
         """
     def projection(self, /, term_name: str, *, generated_mc: Dataset, tags: "Tag | TagSelection | Sequence[str]") -> LikelihoodProjection:
         """
-        Create a tagged projection for a model-backed term.
+        Select amplitudes within one likelihood term before forming intensities.
+
+        The returned evaluator accepts the full likelihood parameter vector,
+        even if the selection uses only some of the parameters.
 
         Parameters
         ----------
@@ -3056,7 +3076,8 @@ class Likelihood:
         generated_mc : Dataset
             Generated Monte Carlo events on which to evaluate weights.
         tags : Tag, TagSelection, or sequence of str
-            Combine tags with ``&``, ``|`` and ``~``. A list of names selects their union.
+            Combine tags with ``&``, ``|`` and ``~``. A list of names selects their
+            union. Every referenced label must exist in the named term.
 
         Returns
         -------
@@ -3731,7 +3752,12 @@ class Model:
         """
     def projection(self, /, tags: "Tag | TagSelection | Sequence[str]", *, exact_solver_seconds: SupportsFloat | SupportsIndex = 0.0) -> Model:
         """
-        Compile a model containing only expression contributions with selected tags.
+        Compile a model from the terms selected by :meth:`Expr.project`.
+
+        The projected model may have fewer parameters. Check its
+        ``parameter_names`` before passing an ordered parameter vector.
+        Projecting again narrows the selection and retains the original
+        set of known tag names.
 
         Parameters
         ----------
@@ -5213,8 +5239,11 @@ class Tag:
     """
     A literal, case-sensitive contribution label.
 
-    Attach a tag with ``amplitude.tagged(tag)``. Combine tags with ``&``,
-    ``|`` and ``~`` to select terms at projection time.
+    Attach a tag with ``amplitude.tagged(tag)``. All contributions inside
+    the amplitude inherit it and keep their own labels. Tags with the
+    same name compare equal. Blank names raise ``ValueError``.
+
+    Combine tags with ``&``, ``|`` and ``~`` to build a :class:`TagSelection`.
     """
     def __and__(self: Self, other: Tag | TagSelection, /) -> TagSelection: ...
     def __bool__(self, /) -> bool: ...
@@ -5246,8 +5275,12 @@ class TagSelection:
     An immutable Boolean expression built from :class:`Tag` objects.
 
     A term is kept if its own and inherited tags satisfy this expression.
-    For example, ``model.projection(wave & ~background)`` keeps all
-    contributions in the wave except its background.
+    Use ``wave & resonance`` for the intersection, ``wave | resonance`` for
+    the union and ``wave & ~resonance`` for the rest of the wave. Python's
+    ``and``, ``or`` and ``not`` raise ``TypeError`` on tags and selections.
+
+    Every referenced label must exist in the model, including labels
+    under ``~``. A valid selection with no matching contributions gives zero.
     """
     def __and__(self: Self, other: Tag | TagSelection, /) -> TagSelection: ...
     def __bool__(self, /) -> bool: ...
@@ -5818,8 +5851,20 @@ class Yield:
     def has_absolute_rate(self, /) -> bool: ...
     @property
     def parameters(self, /) -> list[float]: ...
-    def projection(self, /, axes: "Axis | Sequence[Axis]", *, components: "Mapping[str, Tag | TagSelection | Sequence[str]] | None" = None) -> YieldProjection: ...
-    def projection_set(self, /, projections: "dict[str, Axis | Sequence[Axis]]", *, components: "Mapping[str, Tag | TagSelection | Sequence[str]] | None" = None) -> dict: ...
+    def projection(self, /, axes: "Axis | Sequence[Axis]", *, components: "Mapping[str, Tag | TagSelection | Sequence[str]] | None" = None) -> YieldProjection:
+        """
+        Bin observed and fitted yields on one joint grid.
+
+        Map each output name in ``components`` to a :class:`Tag`, a
+        :class:`TagSelection` or a nonempty list of tag names (their union).
+        Components select model contributions for the accepted and generated
+        samples. The observed yield is unchanged.
+        """
+    def projection_set(self, /, projections: "dict[str, Axis | Sequence[Axis]]", *, components: "Mapping[str, Tag | TagSelection | Sequence[str]] | None" = None) -> dict:
+        """
+        Apply the same component selections as :meth:`projection` to each
+        named axis group and return the projections by name.
+        """
     def rate_closure(self, /) -> RateClosure: ...
     def selected_yield(self, /) -> Estimate: ...
     @property

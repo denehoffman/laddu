@@ -25,11 +25,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     let bins = selected.bin_by(&mass, BinSpec::uniform(2, 1.2, 2.0)?, &execution)?;
 
-    let s_wave = Expr::from(parameter!("S", initial: 1.0)).tagged("S");
-    let d_wave = (Expr::from(parameter!("D", initial: 0.5)) * mass).tagged("D");
+    let s = Tag::new("S");
+    let d = Tag::new("D");
+    let s_wave = Expr::from(parameter!("S", initial: 1.0)).tagged(&s);
+    let d_wave = (Expr::from(parameter!("D", initial: 0.5)) * mass).tagged(&d);
     let model = CompiledModel::from_expr(&(s_wave + d_wave).norm_sqr())?;
     let likelihood = Likelihood::new([NllTerm::new("waves", &model, &selected, &selected)?])?;
-    let projection = likelihood.projection("waves", &selected, ["S"])?;
+    let projection = likelihood.projection("waves", &selected, &s)?;
     let weights = projection.weights(&likelihood.default_params())?;
 
     println!("{} bins, {} projected weights", bins.len(), weights.len());

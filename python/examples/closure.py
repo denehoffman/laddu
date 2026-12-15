@@ -28,6 +28,8 @@ import matplotlib.pyplot as plt
 
 F2_MAGNITUDE_TRUTH = 0.65
 F2_PHASE_TRUTH = 0.7
+F0_TAG, F2_TAG = ld.Tag('f0'), ld.Tag('f2')
+WAVE_COMPONENTS = {tag.name: tag for tag in (F0_TAG, F2_TAG)}
 
 # PDG 2025 values used by the Rust closure demo.
 F0_MASS = 1.522
@@ -259,7 +261,7 @@ def build_model(channel: ld.Channel, efficiency: ld.Expr | None = None) -> ld.Mo
                             first_kaon_helicity=first_kaon_helicity,
                             second_kaon_helicity=second_kaon_helicity,
                             line_shape=f0,
-                        ).tagged('f0')
+                        ).tagged(F0_TAG)
                         f2_wave = sequential_wave(
                             channel,
                             f2_particle,
@@ -269,7 +271,7 @@ def build_model(channel: ld.Channel, efficiency: ld.Expr | None = None) -> ld.Mo
                             first_kaon_helicity=first_kaon_helicity,
                             second_kaon_helicity=second_kaon_helicity,
                             line_shape=f2,
-                        ).tagged('f2')
+                        ).tagged(F2_TAG)
                         coherent += (f0_wave + f2_coupling * f2_wave).norm_sqr()
 
     intensity = coherent * 0.25
@@ -348,7 +350,7 @@ def plot_closure(
         fitted,
         ensemble=ensemble,
     )
-    differential = section.project([axis], components={'f0': ['f0'], 'f2': ['f2']})
+    differential = section.project([axis], components=WAVE_COMPONENTS)
 
     data_counts = np.asarray(raw_data.central, dtype=float)
     data_draws = np.asarray(raw_data.draws, dtype=float)

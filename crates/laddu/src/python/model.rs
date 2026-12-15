@@ -480,7 +480,12 @@ impl PyModel {
         self.inner.params().sample_initial(seed)
     }
 
-    /// Compile a model containing only expression contributions with selected tags.
+    /// Compile a model from the terms selected by :meth:`Expr.project`.
+    ///
+    /// The projected model may have fewer parameters. Check its
+    /// ``parameter_names`` before passing an ordered parameter vector.
+    /// Projecting again narrows the selection and retains the original
+    /// set of known tag names.
     ///
     /// Parameters
     /// ----------

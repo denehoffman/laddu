@@ -20,10 +20,20 @@ terms. The extended fit below also estimates rates.
 ## One shape, several data-taking periods
 
 Suppose two periods have different acceptance but share resonance parameters.
-Construct each model from the same shared expressions and give nuisance
-parameters distinct names:
+Start with the reference and second amplitudes for each period, as in
+{doc}`expressions`. Label the same waves in both models and give the two
+rate parameters distinct names.
 
 ```python
+import laddu as ld
+
+reference, second = ld.Tag("reference"), ld.Tag("second")
+
+def shape(reference_wave, second_wave):
+    return (reference_wave.tagged(reference) + second_wave.tagged(second)).norm_sqr()
+
+shared_shape_a = shape(reference_a, second_a)
+shared_shape_b = shape(reference_b, second_b)
 scale_a = ld.parameter("period_a_scale", initial=1.0, bounds=(0.0, None))
 scale_b = ld.parameter("period_b_scale", initial=1.0, bounds=(0.0, None))
 
@@ -81,9 +91,14 @@ fit = joint.fit(
 period_a_projection = joint.projection(
     "period_a",
     generated_mc=generated_mc_a,
-    tags=["reference", "second"],
+    tags=reference | second,
 )
+period_a_weights = period_a_projection.weights(fit.values)
 ```
+
+`"period_a"` selects the likelihood term. The {doc}`tag selection <tag-projections>`
+then keeps both waves coherently, including the factor `scale_a` multiplying
+their intensity. Each name in the selection must exist in that period's model.
 
 Validate accepted-MC convergence separately for each term. Compare individual
 and joint fits, and test whether shared parameters create tension between

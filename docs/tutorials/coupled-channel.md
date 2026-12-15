@@ -180,3 +180,28 @@ uv run python/examples/pole_scan.py
 Try halving the width of `WINDOW`. The rectangle should tighten around
 the same point. The script also checks both complex curves against the
 one-pole formula above, using an independent equal-mass loop calculation.
+
+(production-tags)=
+## Separate production terms with the same rescattering
+
+Add a constant background to the pion entry of the production vector.
+In `pion_amplitude`, the `SOURCE` tag on the whole P-vector covers both
+the pole and this background. Only the pole coefficient carries
+`POLE_TERM`. Use the same `scan` as above, including the bare pole.
+
+```python
+full = pion_amplitude(background=ld.vector([0.1, 0.0]))
+pole = full.projection(SOURCE & POLE_TERM)
+background = full.projection(SOURCE & ~POLE_TERM)
+np.testing.assert_allclose(
+    full.evaluate(scan),
+    pole.evaluate(scan) + background.evaluate(scan),
+)
+```
+
+Both projections use the same $I+KC$ in the solve. The **complex
+amplitudes** add back to the original result. Squaring each separately
+would drop their interference. `ld.f_vector` rejects a tagged K-matrix,
+since removing it would change the rescattering. Tag the result of
+`ld.f_vector` to select the entire amplitude in a larger model.
+See {doc}`tag-projections` for more on nested tags.

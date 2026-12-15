@@ -55,6 +55,18 @@ model = ld.Model(amplitude.norm_sqr())
 print(model.parameter_names)
 ```
 
+To [isolate a resonance within a wave](docs/tutorials/tag-projections.md),
+tag the line shape and the sum that includes its background. Select the
+resonance before squaring the amplitude.
+
+```python
+wave, resonance = ld.Tag("S"), ld.Tag("pole")
+s_wave = (amplitude.tagged(resonance) + 0.2).tagged(wave)
+model = ld.Model(s_wave.norm_sqr())
+signal = model.projection(wave & resonance)
+background = model.projection(wave & ~resonance)
+```
+
 The [Python documentation](https://laddu.readthedocs.io/en/latest/) covers reactions, data I/O, common amplitudes, Monte Carlo generation, fitting, cross sections, MPI, and runtime selection. Rust users can find the public crate documentation on [docs.rs](https://docs.rs/laddu).
 
 ## Citation and acknowledgments

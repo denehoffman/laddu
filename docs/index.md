@@ -75,6 +75,9 @@ Choose precision, automatic differentiation, CPU/JIT/GPU execution, and MPI part
 
 ## Worked examples
 
+{doc}`Isolate a resonance within a wave <tutorials/tag-projections>`
+and calculate its interference with the same resonance in another wave.
+
 {ref}`Check an analysis <analysis-checks>` with residual maps,
 mass-slice fits, detector comparisons and profile likelihoods.
 

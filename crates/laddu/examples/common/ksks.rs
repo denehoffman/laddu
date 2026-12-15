@@ -13,6 +13,10 @@ const F0_WIDTH: f64 = 0.108;
 const F2_MASS: f64 = 1.275_412_049_919_005;
 const F2_WIDTH: f64 = 0.186_554_356_637_326_4;
 
+pub fn wave_tags() -> (Tag, Tag) {
+    (Tag::new("f0"), Tag::new("f2"))
+}
+
 pub fn ksks_channel() -> LadduPhysicsResult<Channel> {
     let mut channel = Channel::new("gamma p -> K_S K_S p");
     let k_short_mass = particles::K_SHORT.mass()?;
@@ -120,6 +124,7 @@ pub fn ksks_intensity(channel: &Channel) -> LadduPhysicsResult<Expr> {
             scale: 1.0
         ),
     );
+    let (f0_tag, f2_tag) = wave_tags();
     let mut coherent = Expr::from(0.0);
     for photon in photon_helicities {
         for &target in &target_helicities {
@@ -137,7 +142,7 @@ pub fn ksks_intensity(channel: &Channel) -> LadduPhysicsResult<Expr> {
                             second_kaon,
                             &f0_bw,
                         )?
-                        .tagged("f0");
+                        .tagged(&f0_tag);
                         let f2 = (f2_coupling.clone()
                             * sequential_wave(
                                 channel,
@@ -150,7 +155,7 @@ pub fn ksks_intensity(channel: &Channel) -> LadduPhysicsResult<Expr> {
                                 second_kaon,
                                 &f2_bw,
                             )?)
-                        .tagged("f2");
+                        .tagged(&f2_tag);
                         // The f0 coupling is the fixed scale and phase reference.
                         coherent += (f0 + f2).norm_sqr();
                     }

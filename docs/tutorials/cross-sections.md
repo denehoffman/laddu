@@ -16,13 +16,16 @@ The reported result is $\sigma_\mathrm{fit}=G(\theta)/\mathcal L$. The accepted 
 
 Assume two runs each of reactions A and B. For each run, `data_*` is the
 observed `Dataset`, `accepted_*` is detector-selected MC, and `generated_*`
-is the corresponding generated MC. Also assume `intensity_a` and
-`intensity_b` are `Expr` objects for the two reactions. They contain tagged S
-and P waves and may share shape parameters. The following code gives each run
-its own fitted overall scale:
+is the corresponding generated MC. Start with S- and P-wave amplitudes
+`s_a`, `p_a`, `s_b` and `p_b` built as in {doc}`expressions`. Attach the
+same wave labels in each reaction and give each run its own fitted scale.
 
 ```python
 import laddu as ld
+
+s_tag, p_tag = ld.Tag("S"), ld.Tag("P")
+intensity_a = (s_a.tagged(s_tag) + p_a.tagged(p_tag)).norm_sqr()
+intensity_b = (s_b.tagged(s_tag) + p_b.tagged(p_tag)).norm_sqr()
 
 scale_a1 = ld.parameter("scale_a1", initial=1.0, bounds=(0.01, None))
 scale_a2 = ld.parameter("scale_a2", initial=1.0, bounds=(0.01, None))
@@ -73,9 +76,8 @@ restored = artifact.cross_section(
     joint, "a_1", generated_mc=generated_a1, luminosity=luminosity_a1
 )
 
-integrals = joint.intensity_integrals(
-    "a_1", generated_mc=generated_a1, tags=["S", "P"]
-)
+both = s_tag | p_tag
+integrals = joint.intensity_integrals("a_1", generated_mc=generated_a1, tags=both)
 raw_accepted = integrals.accepted_integral(fit.values)
 raw_generated = integrals.generated_integral(fit.values)
 ```
@@ -83,26 +85,34 @@ raw_generated = integrals.generated_integral(fit.values)
 `section_a1` is a `CrossSection` for term `"a_1"`, evaluated with the full
 joint fit. `closure.accepted_residual` is $A-D$. Its status and tolerance
 identify rate mismatch without changing the cross section. `artifact` is a
-`FitArtifact` that stores the fit values. The raw integrals select the S and P
-waves coherently. Supplying an `Ensemble` to `joint.cross_section` also carries
-paired parameter draws into the estimates.
+`FitArtifact` that stores the fit values. The raw integrals keep both waves
+coherently, including the common `scale_a1` factor. Omitting `tags` includes
+the entire model, even if you later add an untagged background. Supplying
+an `Ensemble` to `joint.cross_section` carries paired parameter draws into
+the estimates.
 
 ## Differential cross sections and waves
 
 ```python
-projection_a1 = section_a1.project(
-    [mass_axis],
-    components={"S": ["S"], "P": ["P"], "S+P": ["S", "P"]},
-)
+components = {"S": s_tag, "P": p_tag, "S+P": both}
+projection_a1 = section_a1.project(mass_axis, components=components)
 full = projection_a1.total
-coherent_subset = projection_a1.components["S+P"]
+coherent = projection_a1.components["S+P"]
 ```
 
-Each bin integrates the **generated** fitted intensity and divides by its bin volume and luminosity. Selected tags are evaluated coherently, so interference is included within each selection. Single-wave contributions need not add to the full coherent total. An empty generated bin has value zero; `member_validity` reports its missing MC support separately.
+Each bin integrates the **generated** fitted intensity and divides by its
+bin volume and luminosity. An empty generated bin has value zero.
+`member_validity` reports its missing MC support separately.
 
-Each value in `components` can also be a single `ld.Tag` or a Boolean
-selection such as `wave & resonance`. See {doc}`tag-projections` for the
-interference rules and an example shared with the likelihood.
+The keys of `components` name the outputs. The values select amplitudes.
+Here `"S+P"` matches the total because these are the only two waves.
+Adding the separate S and P estimates would omit their interference.
+Requesting components always leaves `.total` unchanged.
+
+To isolate a resonance within the P wave, tag its line shape with
+`resonance` before building the model and use `p_tag & resonance`.
+Every tag in a selection must exist in each run being projected. See
+{doc}`tag-projections` for how to reuse these selections in fitted yields.
 
 Pass an `Axis` or a sequence of axes for one projection. Pass a dictionary to
 evaluate independent named projections together and receive a dictionary:
@@ -110,7 +120,7 @@ evaluate independent named projections together and receive a dictionary:
 ```python
 spectra = section_a1.project(
     {"mass": mass_axis},  # Add other named axis groups to this mapping.
-    components={"S": ["S"], "P": ["P"]},
+    components=components,
 )
 mass_spectrum = spectra["mass"]
 ```
@@ -126,7 +136,6 @@ constructing the cross section:
 
 ```python
 axes = {"mass": mass_axis}
-components = {"S": ["S"], "P": ["P"]}
 section_a1 = joint.cross_section(
     "a_1", generated_a1, luminosity_a1, fit.values,
     projections=axes, components=components,
@@ -157,7 +166,7 @@ section_a2 = joint.cross_section(
 )
 
 reaction_a = ld.CrossSection.combine([section_a1, section_a2])
-spectrum_a = reaction_a.project([mass_axis], components={"S": ["S"]})
+spectrum_a = reaction_a.project(mass_axis, components={"S": s_tag})
 ```
 
 Each run measures the full A reaction rate. If $G_i$ is the fitted generated integral for run $i$, the
@@ -187,7 +196,7 @@ section_b2 = joint.cross_section(
     "b_2", generated_b2, luminosity_b2, fit.values
 )
 reaction_b = ld.CrossSection.combine([section_b1, section_b2])
-spectrum_b = reaction_b.project([mass_axis], components={"S": ["S"]})
+spectrum_b = reaction_b.project(mass_axis, components={"S": s_tag})
 ```
 
 The two spectra retain their own cross sections even when the models share

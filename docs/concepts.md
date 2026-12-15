@@ -12,7 +12,20 @@ Channel helpers create symbolic invariants and angles from those named columns, 
 
 An {py:class}`laddu.Expr` is an immutable symbolic graph. Constants, event variables, complex arithmetic, parameters, angular functions, and line shapes compose naturally. A {py:class}`laddu.Model` wraps an intensity expression $I(\Omega;\boldsymbol\theta)\geq0$ and owns the resulting parameter layout.
 
-Tag meaningful subexpressions before forming the final intensity. Tags let projections retain selected coherent components without rebuilding a second model.
+### Tags and projections
+
+Attach a {py:class}`laddu.Tag` to a term with `amplitude.tagged(wave)`.
+A term inherits labels from the expressions that contain it. For example,
+a line shape tagged `resonance` inside a sum tagged `wave` carries both.
+Combine tags into a {py:class}`laddu.TagSelection` with `&` (both), `|`
+(either or both) and `~` (exclude).
+
+`model.projection(wave & resonance)` selects amplitudes before each
+`norm_sqr()`, so the selected amplitudes still interfere. A common
+efficiency factor stays with them. An untagged additive background
+drops out of this selection. Unknown labels raise `LadduError`.
+See {doc}`tutorials/tag-projections` to follow one selection from a
+symbolic expression to a fitted yield.
 
 ## Data, generated MC, and accepted MC
 

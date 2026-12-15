@@ -17,7 +17,6 @@ import json
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 import laddu as ld
 import matplotlib as mpl
@@ -25,14 +24,12 @@ import numpy as np
 from closure import (
     F2_MAGNITUDE_TRUTH,
     F2_PHASE_TRUTH,
+    WAVE_COMPONENTS,
     build_channel,
     build_model,
     fit_likelihood,
     print_generation,
 )
-
-if TYPE_CHECKING:
-    from collections.abc import Sequence
 
 mpl.use('Agg')
 import matplotlib.pyplot as plt
@@ -56,7 +53,6 @@ PERIODS = (
     Period('period_c', 'Period C', 34.0, 760, 0.036, 0.074),
     Period('period_d', 'Period D', 29.0, 660, 0.042, 0.071),
 )
-COMPONENTS: dict[str, Sequence[str]] = {'f0': ['f0'], 'f2': ['f2']}
 COLORS = {'total': '#d62728', 'f0': '#1f77b4', 'f2': '#2ca02c'}
 
 
@@ -456,7 +452,7 @@ def main() -> None:  # noqa: PLR0915
     distributions = []
     for period, section in zip(periods, sections, strict=True):
         print(f'{period.label}: projecting fitted intensity...', flush=True)
-        distributions.append(section.project([diagnostic_axis], components=COMPONENTS))
+        distributions.append(section.project([diagnostic_axis], components=WAVE_COMPONENTS))
     period_differential_time = time.perf_counter() - period_differential_started
     print(
         f'period differential cross sections completed in {period_differential_time:.3f}s',
@@ -465,7 +461,7 @@ def main() -> None:  # noqa: PLR0915
     combined_differential_started = time.perf_counter()
     print('propagating the combined differential cross section...', flush=True)
     combined_section = ld.CrossSection.combine(sections)
-    combined_distribution = combined_section.project([axis], components=COMPONENTS)
+    combined_distribution = combined_section.project([axis], components=WAVE_COMPONENTS)
     combined_differential_time = time.perf_counter() - combined_differential_started
     print(
         f'combined differential cross section completed in {combined_differential_time:.3f}s',

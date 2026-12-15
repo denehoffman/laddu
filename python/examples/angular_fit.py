@@ -81,8 +81,9 @@ def main(output: Path) -> None:
 
     cosine = ld.scalar('cosine')
     ratio = ld.parameter('ratio', initial=0.25, bounds=(-0.95, 0.95))
-    s_wave = ld.complex(1.0, 0.0).tagged('S')
-    p_wave = (ratio * cosine).tagged('P')
+    s_tag, p_tag = ld.Tag('S'), ld.Tag('P')
+    s_wave = ld.complex(1.0, 0.0).tagged(s_tag)
+    p_wave = (ratio * cosine).tagged(p_tag)
     model = ld.Model((s_wave + p_wave).norm_sqr())
     term = ld.NLL(model, data=data, accepted_mc=mc, name='decay')
     likelihood = ld.Likelihood([term])
@@ -97,12 +98,12 @@ def main(output: Path) -> None:
 
     parameters = fit.values
 
-    def projection(tags: list[str]) -> np.ndarray:
+    def projection(tags: ld.Tag | ld.TagSelection) -> np.ndarray:
         return likelihood.projection('decay', generated_mc=mc, tags=tags).weights(parameters)
 
-    full = projection(['S', 'P'])
-    s_only = projection(['S'])
-    p_only = projection(['P'])
+    full = projection(s_tag | p_tag)
+    s_only = projection(s_tag)
+    p_only = projection(p_tag)
     interference = full - s_only - p_only
     scale = len(data) / full.sum()
 

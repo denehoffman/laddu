@@ -841,8 +841,11 @@ impl PyLikelihood {
 
     #[pyo3(signature = (term_name, generated_mc, luminosity, parameters, *, ensemble=None, projections: "dict[str, Axis | Sequence[Axis]] | None"=None, components: "Mapping[str, Tag | TagSelection | Sequence[str]] | None" = None))]
     /// Fitted generated-MC intensity divided by luminosity. Requires an extended term.
-    /// Supplying named projections shares their evaluation with the scalar total;
-    /// matching `CrossSection.project` requests reuse those retained outputs.
+    ///
+    /// Supply ``projections`` to prepare named axis groups alongside the total.
+    /// With these groups, ``components`` can map output names to tags, Boolean
+    /// selections or lists of tag names. Matching :meth:`CrossSection.project`
+    /// requests reuse the prepared results.
     #[allow(clippy::too_many_arguments)]
     fn cross_section(
         &self,
@@ -897,7 +900,9 @@ impl PyLikelihood {
     /// generated_mc : Dataset
     ///     Generated Monte Carlo sample before detector acceptance.
     /// tags : Tag, TagSelection, or sequence of str, optional
-    ///     Combine tags with ``&``, ``|`` and ``~``. A list of names selects their union. By default the full model is used.
+    ///     Apply the same selection to both integrals. Omit ``tags`` for the
+    ///     full model. A list of names selects their union, and an empty
+    ///     list selects nothing. See :class:`TagSelection` for Boolean operators.
     ///
     /// Returns
     /// -------
@@ -931,7 +936,10 @@ impl PyLikelihood {
         })
     }
 
-    /// Create a tagged projection for a model-backed term.
+    /// Select amplitudes within one likelihood term before forming intensities.
+    ///
+    /// The returned evaluator accepts the full likelihood parameter vector,
+    /// even if the selection uses only some of the parameters.
     ///
     /// Parameters
     /// ----------
@@ -940,7 +948,8 @@ impl PyLikelihood {
     /// generated_mc : Dataset
     ///     Generated Monte Carlo events on which to evaluate weights.
     /// tags : Tag, TagSelection, or sequence of str
-    ///     Combine tags with ``&``, ``|`` and ``~``. A list of names selects their union.
+    ///     Combine tags with ``&``, ``|`` and ``~``. A list of names selects their
+    ///     union. Every referenced label must exist in the named term.
     ///
     /// Returns
     /// -------

@@ -17,7 +17,7 @@ use laddu::prelude::*;
 use serde::Serialize;
 
 use super::ksks::{
-    F2_MAGNITUDE_TRUTH, F2_PHASE_TRUTH, ksks_channel, ksks_intensity, truth_parameters,
+    F2_MAGNITUDE_TRUTH, F2_PHASE_TRUTH, ksks_channel, ksks_intensity, truth_parameters, wave_tags,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -250,9 +250,10 @@ fn build_projection(
     let data_masses = data.evaluate_real(mass, execution)?;
     let normalization_masses = normalization.evaluate_real(mass, execution)?;
     let data_weights = dataset_weights(data)?;
-    let coherent = likelihood.projection("ksks", normalization, ["f0", "f2"])?;
-    let f0 = likelihood.projection("ksks", normalization, ["f0"])?;
-    let f2 = likelihood.projection("ksks", normalization, ["f2"])?;
+    let (f0_tag, f2_tag) = wave_tags();
+    let coherent = likelihood.projection("ksks", normalization, &f0_tag | &f2_tag)?;
+    let f0 = likelihood.projection("ksks", normalization, f0_tag)?;
+    let f2 = likelihood.projection("ksks", normalization, f2_tag)?;
     let data_histogram =
         Histogram::from_values(&data_masses, bins, (minimum, maximum), Some(&data_weights))?;
     // Keep the data anchoring local to this closure plot.

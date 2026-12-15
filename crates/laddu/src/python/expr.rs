@@ -798,16 +798,19 @@ impl PyExpr {
         self.inner.clone().named(name).into()
     }
 
-    /// Attach a projection tag to the root node of this expression.
+    /// Label every contribution in this expression with a string or a :class:`Tag`.
     ///
-    /// Tags can later be selected with :meth:`project` to isolate matching
-    /// contributions from a larger expression graph.
+    /// Inner labels remain selectable. Call ``tagged`` again to attach
+    /// another label, then combine labels when calling :meth:`project`.
     #[pyo3(signature = (tag: "str | Tag"))]
     fn tagged(&self, tag: super::tags::Label) -> PyResult<Self> {
         Ok(self.inner.clone().tagged(tag.into_tag()?).into())
     }
 
-    /// Project additive terms before forming intensities. Products inherit both factors’ tags.
+    /// Select terms before forming each coherent intensity with ``norm_sqr()``.
+    ///
+    /// Products carry the labels of both factors. An untagged factor stays
+    /// with its term. An untagged summand matches ``~signal`` but fails ``signal``.
     ///
     /// Parameters
     /// ----------
@@ -824,14 +827,17 @@ impl PyExpr {
     /// Raises
     /// ------
     /// LadduError
-    ///     If a tag is unknown or the selection splits a nonlinear operation.
+    ///     If a tag is unknown, the selection splits a nonlinear operation,
+    ///     or it targets a tag in a denominator or solve matrix.
     ///
     /// Examples
     /// --------
     /// >>> import laddu as ld
-    /// >>> signal = ld.parameter("signal").tagged("signal")
-    /// >>> background = ld.parameter("background").tagged("background")
-    /// >>> projected = (signal + background).project(["signal"])
+    /// >>> wave, pole = ld.Tag("wave"), ld.Tag("pole")
+    /// >>> amplitude = (ld.Expr(2j).tagged(pole) + 3).tagged(wave)
+    /// >>> signal = amplitude.project(wave & pole)
+    /// >>> ld.Model(signal.norm_sqr()).evaluate(real=True)
+    /// 4.0
     #[pyo3(signature = (tags: "Tag | TagSelection | Sequence[str]"))]
     fn project(&self, tags: super::tags::Selection) -> PyResult<Self> {
         self.inner

@@ -28,8 +28,9 @@ mass = ld.scalar("mass")
 x = mass - 1.5
 linear = ld.parameter("linear", initial=0.2, bounds=(-2.0, 2.0))
 curvature = ld.parameter("curvature", initial=0.1, bounds=(-2.0, 2.0))
-reference_wave = (1.0 + linear * x).tagged("reference")
-second_wave = (curvature * x * x).tagged("second")
+reference, second = ld.Tag("reference"), ld.Tag("second")
+reference_wave = (1.0 + linear * x).tagged(reference)
+second_wave = (curvature * x * x).tagged(second)
 model = ld.Model((reference_wave + second_wave).norm_sqr())
 
 term = ld.NLL(model, data=data, accepted_mc=accepted_mc, name="signal")
@@ -66,13 +67,16 @@ print(fit.named_parameters)
 print(fit.aic, fit.bic)
 
 projection = likelihood.projection(
-    "signal", generated_mc=generated_mc, tags=["reference", "second"]
+    "signal", generated_mc=generated_mc, tags=reference | second
 )
 projection_weights = projection.weights(fit.values)
 ```
 
-The two tagged waves interfere in this projection. Pass a {doc}`Boolean tag
-selection <tag-projections>` to `tags` to narrow the projection further.
+The two waves interfere in this projection. To keep just the reference
+wave, pass `tags=reference`. Both the constant and the linear term inherit
+that tag. Pass the same `fit.values` in either case. The likelihood maps
+the full fit vector to the selected parameters. See {doc}`tag-projections`
+to reuse a selection for integrals and binned yields.
 
 `FitResult` exposes stable
 fields such as `values`, `parameter_names`, `objective`, `converged`, and
