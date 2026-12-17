@@ -50,7 +50,7 @@ WHEEL_PLATFORMS = (
         'Build Linux wheels',
         (
             MaturinTarget('ubuntu-22.04', 'x86_64'),
-            MaturinTarget('ubuntu-22.04', 'aarch64'),
+            MaturinTarget('ubuntu-24.04-arm', 'aarch64'),
         ),
         '2014',
     ),
