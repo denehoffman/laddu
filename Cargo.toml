@@ -30,7 +30,8 @@ errorfunctions = "0.2.0"
 factorial = "0.4.0"
 fastrand = "2.5.0"
 fastrand-contrib = "0.1.0"
-ganesh = { version = "0.32.2", features = ["certified", "parallel"] }
+froot = "0.1.1"
+ganesh = { version = "0.32.3", features = ["certified", "parallel"] }
 good_lp = { version = "1.15.3", default-features = false, features = ["microlp"] }
 indexmap = { version = "2.14.2", features = ["serde"] }
 lazy_static = "1.5.0"
@@ -66,7 +67,6 @@ pyo3 = { version = "0.30.1" }
 pollster = "1.0.1"
 rapidhash = { version = "4.5.1" }
 rayon = { version = "1.12.0" }
-oxyroot = "0.1.25"
 schemars = "1.2.2"
 serde = { version = "1.0.229", features = ["derive", "rc"] }
 serde_json = "1.0.151"

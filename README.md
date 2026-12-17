@@ -73,7 +73,7 @@ The [Python documentation](https://laddu.readthedocs.io/en/latest/) covers react
 
 If `laddu` contributes to published work, cite the software metadata in [`CITATION.cff`](CITATION.cff) and record the exact package version and execution capabilities used by the analysis.
 
-`laddu` builds on [NumPy](https://numpy.org/), [PyO3](https://pyo3.rs/) and [Maturin](https://www.maturin.rs/), [Ganesh](https://crates.io/crates/ganesh), [Apache Arrow and Parquet](https://arrow.apache.org/), [oxyroot](https://crates.io/crates/oxyroot), [wgpu](https://wgpu.rs/), and the [Message Passing Interface](https://www.mpi-forum.org/). The Wigner-symbol implementation includes code derived from [WignerSymbol](https://github.com/0382/WignerSymbol); its complete license is preserved in [`THIRD_PARTY_NOTICES`](THIRD_PARTY_NOTICES).
+`laddu` builds on [NumPy](https://numpy.org/), [PyO3](https://pyo3.rs/) and [Maturin](https://www.maturin.rs/), [Ganesh](https://crates.io/crates/ganesh), [Apache Arrow and Parquet](https://arrow.apache.org/), [froot](https://crates.io/crates/froot), [wgpu](https://wgpu.rs/), and the [Message Passing Interface](https://www.mpi-forum.org/). The Wigner-symbol implementation includes code derived from [WignerSymbol](https://github.com/0382/WignerSymbol); its complete license is preserved in [`THIRD_PARTY_NOTICES`](THIRD_PARTY_NOTICES).
 
 ## License
 
