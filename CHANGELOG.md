@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.35.1](https://github.com/denehoffman/laddu/compare/v0.35.0...v0.35.1) (2026-12-17)
+
+
+### Bug Fixes
+
+* **io:** Use froot for ROOT files and preserve existing output on abort ([f2582fd](https://github.com/denehoffman/laddu/commit/f2582fdde17adb0a107333599a0de30e70d7dee2))
+
 ## [0.35.0](https://github.com/denehoffman/laddu/compare/v0.34.1...v0.35.0) (2026-12-15)
 
 
