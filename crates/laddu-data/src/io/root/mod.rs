@@ -2,17 +2,17 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc,
-        mpsc::{self, Receiver, Sender, SyncSender},
+        mpsc::{self, Receiver, SyncSender},
     },
     thread::{self, JoinHandle},
 };
 
+use froot::{PrimitiveSlice, PrimitiveType, Shape};
 use laddu_physics::vectors::RealVec4;
-use oxyroot::{Branch, ReaderTree, RootFile, WriterTree};
 
 use crate::{
     LadduDataError, LadduDataResult, Name,
-    columns::{ColumnBuffer, ColumnDType, ColumnValue},
+    columns::{Column, ColumnDType},
     data::EventBatch,
     io::{
         DataFragment, EventSink, EventSource, FragmentedSource, OutputMode, OutputPath, ReadPlan,
@@ -27,7 +27,7 @@ use crate::{
 
 mod encode;
 
-use encode::root_output_columns;
+use encode::{WriteMessage, write_root_tree};
 
 /// Event source backed by one or more ROOT TTrees.
 #[derive(Clone, Debug)]
@@ -134,19 +134,20 @@ impl RootSource {
     /// Returns [`LadduDataError`] when the ROOT file cannot be opened or read.
     pub fn tree_names(path: impl AsRef<Path>) -> LadduDataResult<Vec<Name>> {
         let path = path.as_ref();
-        let mut file = RootFile::open(path)
+        let file = froot::open(path)
             .map_err(|error| source_error("open ROOT file", path.display(), error))?;
-        let key_names: Vec<String> = file.keys_name().map(str::to_owned).collect();
-
-        let mut out = Vec::new();
-
-        for name in key_names {
-            if file.get_tree(&name).is_ok() {
-                out.push(Name::from(name));
+        let mut names = Vec::new();
+        for key in file.keys() {
+            let key = key.map_err(|error| source_error("read ROOT key", path.display(), error))?;
+            if key.class_name() == b"TTree" {
+                let name = std::str::from_utf8(key.name())
+                    .map_err(|error| source_error("read ROOT tree name", path.display(), error))?;
+                if !names.iter().any(|other: &Name| other.as_ref() == name) {
+                    names.push(Name::from(name));
+                }
             }
         }
-
-        Ok(out)
+        Ok(names)
     }
 
     /// Lists branch metadata for a selected or first TTree.
@@ -160,32 +161,17 @@ impl RootSource {
         tree: Option<&str>,
     ) -> LadduDataResult<Vec<RootColumnInfo>> {
         let path = path.as_ref();
-        let mut file = RootFile::open(path)
-            .map_err(|error| source_error("open ROOT file", path.display(), error))?;
-
         let tree_name = match tree {
             Some(name) => Name::from(name),
-            None => first_tree_name(&mut file, path)?,
+            None => first_tree_name(path)?,
         };
-
-        let tree = file.get_tree(tree_name.as_ref()).map_err(|error| {
-            source_error(
-                "read ROOT tree",
-                format!("{}::{tree_name}", path.display()),
-                error,
-            )
-        })?;
-
-        Ok(tree
-            .branches_r()
-            .into_iter()
-            .map(|branch| RootColumnInfo {
-                name: Name::from(branch.name()),
-                item_type_name: branch.item_type_name(),
-                interpretation: branch.interpretation(),
-                entries: branch.entries(),
-            })
-            .collect())
+        let file = open_file(path)?;
+        let tree = open_tree(&file, path, &tree_name)?;
+        let mut columns = Vec::new();
+        for (branch, field) in tree.branches().zip(tree.schema().fields()) {
+            describe_branch(branch, field.shape(), &mut columns)?;
+        }
+        Ok(columns)
     }
 }
 
@@ -333,20 +319,8 @@ impl FragmentedSource for RootSource {
         let mut global_start = 0_u64;
 
         for path in self.files.iter() {
-            let resource = path.as_ref().display().to_string();
-            let mut file = RootFile::open(path.as_ref())
-                .map_err(|error| source_error("open ROOT file", &resource, error))?;
-            let tree = file.get_tree(self.tree_name.as_ref()).map_err(|error| {
-                source_error(
-                    "read ROOT tree",
-                    format!("{resource}::{}", self.tree_name),
-                    error,
-                )
-            })?;
-
-            let tree_resource = format!("{resource}::{}", self.tree_name);
-            let rows = usize_from_i64(tree.entries(), "negative TTree entry count", &tree_resource)?
-                as u64;
+            let file = open_file(path)?;
+            let rows = open_tree(&file, path, &self.tree_name)?.entries();
 
             fragments.push(DataFragment {
                 key: RootFragmentKey {
@@ -472,270 +446,205 @@ fn read_root_range_and_send_batches(
     tx: SyncSender<LadduDataResult<EventBatch>>,
 ) -> LadduDataResult<()> {
     let resource = format!("{}::{}", key.file.as_ref().display(), key.tree_name);
-    let mut file = RootFile::open(key.file.as_ref())
-        .map_err(|error| source_error("open ROOT file", &resource, error))?;
-    let tree = file
-        .get_tree(key.tree_name.as_ref())
-        .map_err(|error| source_error("read ROOT tree", &resource, error))?;
-
-    let mut readers =
-        RootColumnReaders::new(&tree, &schema, &options.schema_inference.column_names)?;
-
-    for _ in 0..local_start {
-        readers.skip_one()?;
+    let file = open_file(&key.file)?;
+    let tree = open_tree(&file, &key.file, &key.tree_name)?;
+    let plan = PhysicalSchemaPlan::for_read(&schema, &options.schema_inference.column_names);
+    let end = local_start
+        .checked_add(local_len)
+        .ok_or_else(|| source_error("read ROOT range", &resource, "entry range overflows usize"))?;
+    let size = chunk_size.unwrap_or(local_len.max(1));
+    let fields = plan
+        .columns()
+        .iter()
+        .map(|column| {
+            tree.schema()
+                .field_named(column.name().as_bytes())
+                .map_err(|error| source_error("resolve ROOT column", &resource, error))?
+                .ok_or_else(|| source_error("resolve ROOT column", &resource, column.name()))
+        })
+        .collect::<LadduDataResult<Vec<_>>>()?;
+    if fields.is_empty() {
+        if end as u64 > tree.entries() {
+            return Err(source_error(
+                "read ROOT range",
+                &resource,
+                "range exceeds tree length",
+            ));
+        }
+        for start in (local_start..end).step_by(size) {
+            let batch = EventBatch::new_with_len(
+                schema.clone(),
+                vec![],
+                vec![],
+                None,
+                size.min(end - start),
+            )?;
+            if tx.send(Ok(batch)).is_err() {
+                break;
+            }
+        }
+        return Ok(());
     }
-
-    let mut remaining = local_len;
-    let batch_size = chunk_size.unwrap_or(local_len.max(1));
-
-    while remaining > 0 {
-        let take = remaining.min(batch_size);
-        let batch = readers.read_batch(Arc::clone(&schema), take)?;
-
-        tx.send(Ok(batch))
-            .map_err(|error| source_error("send ROOT batch", &resource, error))?;
-
-        remaining -= take;
+    // Cache baskets spanning successive chunks, particularly for small chunk sizes.
+    let mut reader = tree
+        .prepare_projection(&fields)
+        .and_then(|projection| {
+            projection.reader_with_cache(
+                local_start as u64..end as u64,
+                size,
+                usize::MAX,
+                16 * 1024 * 1024,
+            )
+        })
+        .map_err(|error| source_error("prepare ROOT projection", &resource, error))?;
+    for batch in reader.batches() {
+        let batch = batch.map_err(|error| source_error("read ROOT batch", &resource, error))?;
+        let decoded = decode_batch(&batch, Arc::clone(&schema), &plan, &resource)?;
+        if tx.send(Ok(decoded)).is_err() {
+            break;
+        }
     }
-
     Ok(())
 }
 
-struct RootColumnReaders<'a> {
-    p4s: Vec<[RootFloatIter<'a>; 4]>,
-    scalars: Vec<RootFloatIter<'a>>,
-    columns: Vec<RootIntegerIter<'a>>,
-    weights: Option<RootFloatIter<'a>>,
-}
-
-impl<'a> RootColumnReaders<'a> {
-    fn new(
-        tree: &'a ReaderTree,
-        schema: &Schema,
-        column_names: &SchemaColumnNames,
-    ) -> LadduDataResult<Self> {
-        let plan = PhysicalSchemaPlan::for_read(schema, column_names);
-        let mut p4s: Vec<[Option<RootFloatIter<'a>>; 4]> = (0..schema.n_p4s())
-            .map(|_| std::array::from_fn(|_| None))
-            .collect();
-        let mut scalars: Vec<Option<RootFloatIter<'a>>> =
-            (0..schema.n_scalars()).map(|_| None).collect();
-        let mut weights = None;
-
-        for column in plan.columns() {
-            if matches!(column.role(), PhysicalColumnRole::Column { .. }) {
-                continue;
-            }
-            let reader = open_float_reader(tree, column.name().as_ref())?;
-            match column.role() {
-                PhysicalColumnRole::Column { .. } => continue,
-                PhysicalColumnRole::P4 { index, component } => {
-                    p4s[index][component] = Some(reader);
-                }
-                PhysicalColumnRole::Scalar { index } => {
-                    scalars[index] = Some(reader);
-                }
-                PhysicalColumnRole::Weight => {
-                    weights = Some(reader);
-                }
-            }
-        }
-
-        let p4s = p4s
-            .into_iter()
-            .map(|parts| {
-                let [e, px, py, pz] = parts;
-                Ok([
-                    e.ok_or_else(|| {
-                        LadduDataError::Source(
-                            "physical schema plan did not bind ROOT E branch".into(),
-                        )
-                    })?,
-                    px.ok_or_else(|| {
-                        LadduDataError::Source(
-                            "physical schema plan did not bind ROOT px branch".into(),
-                        )
-                    })?,
-                    py.ok_or_else(|| {
-                        LadduDataError::Source(
-                            "physical schema plan did not bind ROOT py branch".into(),
-                        )
-                    })?,
-                    pz.ok_or_else(|| {
-                        LadduDataError::Source(
-                            "physical schema plan did not bind ROOT pz branch".into(),
-                        )
-                    })?,
-                ])
-            })
-            .collect::<LadduDataResult<Vec<_>>>()?;
-        let scalars = scalars
-            .into_iter()
-            .map(|reader| {
-                reader.ok_or_else(|| {
-                    LadduDataError::Source(
-                        "physical schema plan did not bind ROOT scalar branch".into(),
-                    )
-                })
-            })
-            .collect::<LadduDataResult<Vec<_>>>()?;
-
-        let columns = schema
-            .columns()
-            .iter()
-            .map(|(name, dtype)| open_integer_reader(tree, name, *dtype))
-            .collect::<LadduDataResult<Vec<_>>>()?;
-        Ok(Self {
-            p4s,
-            scalars,
-            columns,
-            weights,
-        })
-    }
-
-    fn skip_one(&mut self) -> LadduDataResult<()> {
-        for [e, px, py, pz] in self.p4s.iter_mut() {
-            e.next_f64()?;
-            px.next_f64()?;
-            py.next_f64()?;
-            pz.next_f64()?;
-        }
-
-        for scalar in self.scalars.iter_mut() {
-            scalar.next_f64()?;
-        }
-
-        for column in &mut self.columns {
-            column.next_value()?;
-        }
-        if let Some(weights) = self.weights.as_mut() {
-            weights.next_f64()?;
-        }
-
-        Ok(())
-    }
-
-    fn read_batch(&mut self, schema: Arc<Schema>, len: usize) -> LadduDataResult<EventBatch> {
-        let mut p4s = Vec::with_capacity(schema.n_p4s());
-        let mut scalars = Vec::with_capacity(schema.n_scalars());
-
-        for [e, px, py, pz] in self.p4s.iter_mut() {
-            let mut col = Vec::with_capacity(len);
-            for _ in 0..len {
-                col.push(RealVec4 {
-                    e: e.next_f64()?,
-                    px: px.next_f64()?,
-                    py: py.next_f64()?,
-                    pz: pz.next_f64()?,
-                });
-            }
-            p4s.push(col);
-        }
-
-        for reader in self.scalars.iter_mut() {
-            let mut col = Vec::with_capacity(len);
-            for _ in 0..len {
-                col.push(reader.next_f64()?);
-            }
-            scalars.push(col);
-        }
-
-        let weights = if let Some(reader) = self.weights.as_mut() {
-            let mut col = Vec::with_capacity(len);
-            for _ in 0..len {
-                col.push(reader.next_f64()?);
-            }
-            Some(col)
-        } else {
-            None
+fn decode_batch(
+    batch: &froot::EventBatch,
+    schema: Arc<Schema>,
+    plan: &PhysicalSchemaPlan,
+    resource: &str,
+) -> LadduDataResult<EventBatch> {
+    let mut vectors = vec![vec![RealVec4::new(0., 0., 0., 0.); batch.len()]; schema.n_p4s()];
+    let mut scalars = Vec::with_capacity(schema.n_scalars());
+    let mut columns = Vec::with_capacity(schema.columns().len());
+    let mut weights = None;
+    for (column, field) in plan.columns().iter().zip(batch.schema().fields()) {
+        let values = batch
+            .column(&field)
+            .and_then(|c| c.as_primitive())
+            .map_err(|error| {
+                source_error(
+                    "read ROOT column",
+                    format!("{resource}::{}", column.name()),
+                    error,
+                )
+            })?;
+        let invalid = || {
+            source_error(
+                "read ROOT column",
+                format!("{resource}::{}", column.name()),
+                format!("unexpected type {:?}", values.kind()),
+            )
         };
-
-        let mut columns = Vec::with_capacity(self.columns.len());
-        for (reader, (_, dtype)) in self.columns.iter_mut().zip(schema.columns()) {
-            let mut buffer = ColumnBuffer::new(*dtype, len);
-            for _ in 0..len {
-                buffer.push(reader.next_value()?)?;
+        if let PhysicalColumnRole::Column { dtype, .. } = column.role() {
+            columns.push(match (dtype, values) {
+                (ColumnDType::I8, PrimitiveSlice::I8(v)) => Column::I8(Arc::from(v)),
+                (ColumnDType::U8, PrimitiveSlice::U8(v)) => Column::U8(Arc::from(v)),
+                (ColumnDType::I16, PrimitiveSlice::I16(v)) => Column::I16(Arc::from(v)),
+                (ColumnDType::U16, PrimitiveSlice::U16(v)) => Column::U16(Arc::from(v)),
+                (ColumnDType::I32, PrimitiveSlice::I32(v)) => Column::I32(Arc::from(v)),
+                (ColumnDType::U32, PrimitiveSlice::U32(v)) => Column::U32(Arc::from(v)),
+                (ColumnDType::I64, PrimitiveSlice::I64(v)) => Column::I64(Arc::from(v)),
+                (ColumnDType::U64, PrimitiveSlice::U64(v)) => Column::U64(Arc::from(v)),
+                _ => return Err(invalid()),
+            });
+            continue;
+        }
+        if let PhysicalColumnRole::P4 { index, component } = column.role() {
+            let set = |(p, value): (&mut RealVec4, f64)| match component {
+                0 => p.e = value,
+                1 => p.px = value,
+                2 => p.py = value,
+                3 => p.pz = value,
+                _ => unreachable!("four-vector component"),
+            };
+            let dst = vectors[index].iter_mut();
+            match values {
+                PrimitiveSlice::F64(v) => dst.zip(v.iter().copied()).for_each(set),
+                PrimitiveSlice::F32(v) => dst.zip(v.iter().copied().map(f64::from)).for_each(set),
+                _ => return Err(invalid()),
             }
-            columns.push(buffer.finish());
+        } else {
+            let values = match values {
+                PrimitiveSlice::F64(v) => Arc::from(v),
+                PrimitiveSlice::F32(v) => v.iter().copied().map(f64::from).collect(),
+                _ => return Err(invalid()),
+            };
+            if matches!(column.role(), PhysicalColumnRole::Weight) {
+                weights = Some(values);
+            } else {
+                scalars.push(values);
+            }
         }
-        EventBatch::new_with_columns_and_len(
-            schema,
-            p4s.into_iter().map(Arc::from).collect(),
-            scalars.into_iter().map(Arc::from).collect(),
-            columns,
-            weights.map(Arc::from),
-            len,
+    }
+    EventBatch::new_with_columns_and_len(
+        schema,
+        vectors.into_iter().map(Arc::from).collect(),
+        scalars,
+        columns,
+        weights,
+        batch.len(),
+    )
+}
+
+fn open_file(path: &Path) -> LadduDataResult<froot::RootFile<froot::io::FileSource>> {
+    froot::open(path).map_err(|error| source_error("open ROOT file", path.display(), error))
+}
+
+fn open_tree<'a>(
+    file: &'a froot::RootFile<froot::io::FileSource>,
+    path: &Path,
+    name: &str,
+) -> LadduDataResult<froot::TTree<'a, froot::io::FileSource>> {
+    file.tree(name).map_err(|error| {
+        source_error(
+            "read ROOT tree",
+            format!("{}::{name}", path.display()),
+            error,
         )
-    }
-}
-
-enum RootFloatIter<'a> {
-    F64 {
-        name: Name,
-        iter: Box<dyn Iterator<Item = f64> + 'a>,
-    },
-    F32 {
-        name: Name,
-        iter: Box<dyn Iterator<Item = f32> + 'a>,
-    },
-}
-
-impl<'a> RootFloatIter<'a> {
-    fn next_f64(&mut self) -> LadduDataResult<f64> {
-        match self {
-            Self::F64 { name, iter } => iter
-                .next()
-                .ok_or_else(|| source_error("read ROOT branch", name, "ROOT branch ended early")),
-            Self::F32 { name, iter } => iter
-                .next()
-                .map(f64::from)
-                .ok_or_else(|| source_error("read ROOT branch", name, "ROOT branch ended early")),
-        }
-    }
-}
-
-fn open_float_reader<'a>(tree: &'a ReaderTree, name: &str) -> LadduDataResult<RootFloatIter<'a>> {
-    let branch =
-        find_branch(tree, name).ok_or_else(|| LadduDataError::MissingColumn(Name::from(name)))?;
-
-    match root_column_type(branch) {
-        ColumnType::F64 => Ok(RootFloatIter::F64 {
-            name: Name::from(name),
-            iter: Box::new(
-                branch
-                    .as_iter::<f64>()
-                    .map_err(|error| source_error("open ROOT branch", name, error))?,
-            ),
-        }),
-        ColumnType::F32 => Ok(RootFloatIter::F32 {
-            name: Name::from(name),
-            iter: Box::new(
-                branch
-                    .as_iter::<f32>()
-                    .map_err(|error| source_error("open ROOT branch", name, error))?,
-            ),
-        }),
-        ColumnType::Other | ColumnType::Integer(_) => Err(source_error(
-            "decode ROOT branch",
-            name,
-            format!(
-                "column {name} has unsupported ROOT type {} interpreted as {}",
-                branch.item_type_name(),
-                branch.interpretation()
-            ),
-        )),
-    }
-}
-
-fn find_branch<'a>(tree: &'a ReaderTree, name: &str) -> Option<&'a Branch> {
-    tree.branch(name).or_else(|| {
-        tree.branches_r()
-            .into_iter()
-            .find(|branch| branch.name() == name)
     })
 }
 
-#[derive(Clone, Debug)]
+fn describe_branch(
+    branch: froot::BranchInfo<'_>,
+    shape: Option<Shape>,
+    columns: &mut Vec<RootColumnInfo>,
+) -> LadduDataResult<()> {
+    let name = std::str::from_utf8(branch.name())
+        .map_err(|e| source_error("read ROOT branch name", "TTree", e))?;
+    let (item, interpretation) = match branch.primitive() {
+        Some(PrimitiveType::I8) => ("int8_t", "i8"),
+        Some(PrimitiveType::U8) => ("uint8_t", "u8"),
+        Some(PrimitiveType::I16) => ("int16_t", "i16"),
+        Some(PrimitiveType::U16) => ("uint16_t", "u16"),
+        Some(PrimitiveType::I32) => ("int32_t", "i32"),
+        Some(PrimitiveType::U32) => ("uint32_t", "u32"),
+        Some(PrimitiveType::I64) => ("int64_t", "i64"),
+        Some(PrimitiveType::U64) => ("uint64_t", "u64"),
+        Some(PrimitiveType::F32) => ("float", "f32"),
+        Some(PrimitiveType::F64) => ("double", "f64"),
+        Some(PrimitiveType::Bool) => ("bool", "bool"),
+        None => (
+            std::str::from_utf8(branch.object_class().unwrap_or(branch.branch_class()))
+                .unwrap_or("unknown"),
+            "unknown",
+        ),
+    };
+    columns.push(RootColumnInfo {
+        name: Name::from(name),
+        item_type_name: item.to_owned(),
+        interpretation: match shape {
+            Some(Shape::Sequence | Shape::FixedArray(_)) => format!("{interpretation}[]"),
+            _ => interpretation.to_owned(),
+        },
+        entries: i64::try_from(branch.entries())
+            .map_err(|e| source_error("read ROOT entry count", name, e))?,
+    });
+    for child in branch.children() {
+        describe_branch(child, None, columns)?;
+    }
+    Ok(())
+}
+
 struct OwnedColumnInfo {
     name: Name,
     dtype: ColumnType,
@@ -751,21 +660,32 @@ impl OwnedColumnInfo {
 }
 
 fn root_columns(path: &Path, tree_name: &str) -> LadduDataResult<Vec<OwnedColumnInfo>> {
-    let resource = format!("{}::{tree_name}", path.display());
-    let mut file = RootFile::open(path)
-        .map_err(|error| source_error("open ROOT file", path.display(), error))?;
-    let tree = file
-        .get_tree(tree_name)
-        .map_err(|error| source_error("read ROOT tree", &resource, error))?;
-
-    Ok(tree
-        .branches_r()
-        .into_iter()
-        .map(|branch| OwnedColumnInfo {
-            name: Name::from(branch.name()),
-            dtype: root_column_type(branch),
+    let file = open_file(path)?;
+    let tree = open_tree(&file, path, tree_name)?;
+    tree.schema()
+        .fields()
+        .map(|field| {
+            let name = std::str::from_utf8(field.name())
+                .map_err(|error| source_error("read ROOT branch name", path.display(), error))?;
+            let dtype = match field.shape() {
+                Some(Shape::Primitive(PrimitiveType::I8)) => ColumnType::Integer(ColumnDType::I8),
+                Some(Shape::Primitive(PrimitiveType::U8)) => ColumnType::Integer(ColumnDType::U8),
+                Some(Shape::Primitive(PrimitiveType::I16)) => ColumnType::Integer(ColumnDType::I16),
+                Some(Shape::Primitive(PrimitiveType::U16)) => ColumnType::Integer(ColumnDType::U16),
+                Some(Shape::Primitive(PrimitiveType::I32)) => ColumnType::Integer(ColumnDType::I32),
+                Some(Shape::Primitive(PrimitiveType::U32)) => ColumnType::Integer(ColumnDType::U32),
+                Some(Shape::Primitive(PrimitiveType::I64)) => ColumnType::Integer(ColumnDType::I64),
+                Some(Shape::Primitive(PrimitiveType::U64)) => ColumnType::Integer(ColumnDType::U64),
+                Some(Shape::Primitive(PrimitiveType::F32)) => ColumnType::F32,
+                Some(Shape::Primitive(PrimitiveType::F64)) => ColumnType::F64,
+                _ => ColumnType::Other,
+            };
+            Ok(OwnedColumnInfo {
+                name: Name::from(name),
+                dtype,
+            })
         })
-        .collect())
+        .collect()
 }
 
 fn validate_root_file(
@@ -779,74 +699,27 @@ fn validate_root_file(
     schema.validate_required_columns(columns.iter().map(OwnedColumnInfo::as_column_info), options)
 }
 
-fn root_column_type(branch: &Branch) -> ColumnType {
-    match branch.interpretation().as_str() {
-        "f64" => ColumnType::F64,
-        "f32" => ColumnType::F32,
-        "i8" => ColumnType::Integer(ColumnDType::I8),
-        "u8" => ColumnType::Integer(ColumnDType::U8),
-        "i16" => ColumnType::Integer(ColumnDType::I16),
-        "u16" => ColumnType::Integer(ColumnDType::U16),
-        "i32" => ColumnType::Integer(ColumnDType::I32),
-        "u32" => ColumnType::Integer(ColumnDType::U32),
-        "i64" => ColumnType::Integer(ColumnDType::I64),
-        "u64" => ColumnType::Integer(ColumnDType::U64),
-
-        _ => match branch.item_type_name().as_str() {
-            "double" | "Double_t" | "ROOT::Double_t" => ColumnType::F64,
-            "float" | "Float_t" | "ROOT::Float_t" => ColumnType::F32,
-            _ => ColumnType::Other,
-        },
-    }
-}
-
 fn resolve_tree_name(path: &Path, selection: &RootTreeSelection) -> LadduDataResult<Name> {
-    let mut file = RootFile::open(path)
-        .map_err(|error| source_error("open ROOT file", path.display(), error))?;
-
     match selection {
         RootTreeSelection::Named(name) => {
-            file.get_tree(name.as_ref()).map_err(|error| {
-                source_error(
-                    "read ROOT tree",
-                    format!("{}::{name}", path.display()),
-                    error,
-                )
-            })?;
+            open_tree(&open_file(path)?, path, name)?;
             Ok(name.clone())
         }
-        RootTreeSelection::First => first_tree_name(&mut file, path),
+        RootTreeSelection::First => first_tree_name(path),
     }
 }
 
-fn first_tree_name(file: &mut RootFile, path: &Path) -> LadduDataResult<Name> {
-    let key_names: Vec<String> = file.keys_name().map(str::to_owned).collect();
-
-    for name in key_names {
-        if file.get_tree(&name).is_ok() {
-            return Ok(Name::from(name));
-        }
-    }
-
-    Err(source_error(
-        "resolve first ROOT tree",
-        path.display(),
-        "no TTree found in ROOT file",
-    ))
-}
-
-fn usize_from_i64(value: i64, message: &'static str, resource: &str) -> LadduDataResult<usize> {
-    if value < 0 {
-        return Err(source_error("read ROOT entry count", resource, message));
-    }
-
-    usize::try_from(value).map_err(|_| {
-        source_error(
-            "read ROOT entry count",
-            resource,
-            "entry count overflows usize",
-        )
-    })
+fn first_tree_name(path: &Path) -> LadduDataResult<Name> {
+    RootSource::tree_names(path)?
+        .into_iter()
+        .next()
+        .ok_or_else(|| {
+            source_error(
+                "resolve first ROOT tree",
+                path.display(),
+                "no TTree found in ROOT file",
+            )
+        })
 }
 
 /// Event sink that writes a ROOT TTree on a background thread.
@@ -855,7 +728,7 @@ pub struct RootSink {
     options: RootWriteOptions,
     resolved_path: Option<PathBuf>,
     event_schema: Option<Arc<Schema>>,
-    senders: Option<Vec<RootColumnSender>>,
+    sender: Option<SyncSender<WriteMessage>>,
     writer_thread: Option<JoinHandle<LadduDataResult<()>>>,
     state: SinkState,
 }
@@ -963,7 +836,7 @@ impl RootSinkBuilder {
             options: self.options,
             resolved_path: None,
             event_schema: None,
-            senders: None,
+            sender: None,
             writer_thread: None,
             state: SinkState::Idle,
         }
@@ -988,23 +861,17 @@ impl EventSink for RootSink {
         let path = self.output.resolve(plan, "root")?;
         OutputPath::create_parent_dirs(&path)?;
 
-        let columns = root_output_columns(
-            &schema,
-            self.options.schema_write.write_weight_column,
-            &self.options.schema_write,
-        );
-
-        let (senders, receivers) =
-            root_channels(&columns, &schema, self.options.schema_write.precision);
-
+        let (sender, receiver) = mpsc::sync_channel(1);
         let writer_path = path.clone();
-        let tree_name = self.options.tree_name.clone();
-
-        let handle = thread::spawn(move || write_root_tree(writer_path, tree_name, receivers));
+        let options = self.options.clone();
+        let writer_schema = schema.clone();
+        let handle = thread::spawn(move || {
+            write_root_tree(&writer_path, &options, &writer_schema, receiver)
+        });
 
         self.resolved_path = Some(path);
         self.event_schema = Some(schema);
-        self.senders = Some(senders);
+        self.sender = Some(sender);
         self.writer_thread = Some(handle);
         self.state = SinkState::Writing;
 
@@ -1034,41 +901,17 @@ impl EventSink for RootSink {
             ));
         }
 
-        let senders = self
-            .senders
+        if self
+            .sender
             .as_ref()
-            .ok_or_else(|| LadduDataError::Sink("ROOT sink not initialized".into()))?;
-
-        let plan = PhysicalSchemaPlan::for_write(
-            batch.schema(),
-            &self.options.schema_write,
-            self.options.schema_write.write_weight_column,
-        );
-
-        for row in 0..batch.len() {
-            for (index, column) in plan.columns().iter().enumerate() {
-                if let PhysicalColumnRole::Column { index: logical, .. } = column.role() {
-                    if let Err(error) = senders[index].send_integer(batch.column(logical).at(row)) {
-                        self.state = SinkState::Failed;
-                        return Err(sink_error("send ROOT integer column", column.name(), error));
-                    }
-                    continue;
-                }
-                let value = match column.role() {
-                    PhysicalColumnRole::Column { .. } => unreachable!("handled above"),
-                    PhysicalColumnRole::P4 { index, component } => {
-                        batch.p4_at(index, row).components()[component]
-                    }
-                    PhysicalColumnRole::Scalar { index } => batch.scalar_at(index, row),
-                    PhysicalColumnRole::Weight => batch.weights_at(row),
-                };
-                if let Err(error) = senders[index].send_float(value) {
-                    self.state = SinkState::Failed;
-                    return Err(sink_error("send ROOT column", column.name(), error));
-                }
-            }
+            .expect("active ROOT writer")
+            .send(WriteMessage::Batch(batch.clone()))
+            .is_err()
+        {
+            self.state = SinkState::Failed;
+            self.join_writer()?;
+            return Err(LadduDataError::Sink("ROOT writer disconnected".into()));
         }
-
         Ok(())
     }
 
@@ -1082,44 +925,34 @@ impl EventSink for RootSink {
             ));
         }
 
-        self.senders.take();
-
-        if let Some(handle) = self.writer_thread.take() {
-            match handle.join() {
-                Ok(Ok(())) => {}
-                Ok(Err(error)) => {
-                    self.state = SinkState::Failed;
-                    return Err(error);
-                }
-                Err(_) => {
-                    self.state = SinkState::Failed;
-                    return Err(LadduDataError::Sink("ROOT writer thread panicked".into()));
-                }
-            }
+        let sender = self.sender.take().expect("active ROOT writer");
+        let _ = sender.send(WriteMessage::Finish);
+        if let Err(error) = self.join_writer() {
+            self.state = SinkState::Failed;
+            return Err(error);
         }
-
         self.event_schema = None;
         self.state = SinkState::Idle;
         Ok(())
     }
 
     fn abort(&mut self) -> LadduDataResult<()> {
-        // Disconnect all channels before joining so the ROOT writer can finish
-        // its iterator and close the file. The file is deliberately retained
-        // and may contain an incomplete tree.
-        self.senders.take();
-        let result = if let Some(handle) = self.writer_thread.take() {
-            match handle.join() {
-                Ok(result) => result,
-                Err(_) => Err(LadduDataError::Sink("ROOT writer thread panicked".into())),
-            }
-        } else {
-            Ok(())
-        };
-
+        // Only an explicit finish publishes the staged file.
+        self.sender.take();
         self.event_schema = None;
         self.state = SinkState::Idle;
-        result
+        self.join_writer()
+    }
+}
+
+impl RootSink {
+    fn join_writer(&mut self) -> LadduDataResult<()> {
+        if let Some(handle) = self.writer_thread.take() {
+            handle
+                .join()
+                .map_err(|_| LadduDataError::Sink("ROOT writer thread panicked".into()))??;
+        }
+        Ok(())
     }
 }
 
@@ -1127,259 +960,6 @@ impl Drop for RootSink {
     fn drop(&mut self) {
         let _ = self.abort();
     }
-}
-
-enum RootColumnSender {
-    F64(Sender<f64>),
-    F32(Sender<f32>),
-    I8(Sender<i8>),
-    U8(Sender<u8>),
-    I16(Sender<i16>),
-    U16(Sender<u16>),
-    I32(Sender<i32>),
-    U32(Sender<u32>),
-    I64(Sender<i64>),
-    U64(Sender<u64>),
-}
-
-impl RootColumnSender {
-    fn send_float(&self, value: f64) -> LadduDataResult<()> {
-        match self {
-            Self::F64(tx) => tx
-                .send(value)
-                .map_err(|e| LadduDataError::Sink(e.to_string())),
-            Self::F32(tx) => tx
-                .send(value as f32)
-                .map_err(|e| LadduDataError::Sink(e.to_string())),
-            _ => Err(LadduDataError::Sink("float sent to integer column".into())),
-        }
-    }
-    fn send_integer(&self, value: ColumnValue) -> LadduDataResult<()> {
-        match (self, value) {
-            (Self::I8(tx), ColumnValue::I8(value)) => tx
-                .send(value)
-                .map_err(|e| LadduDataError::Sink(e.to_string())),
-            (Self::U8(tx), ColumnValue::U8(value)) => tx
-                .send(value)
-                .map_err(|e| LadduDataError::Sink(e.to_string())),
-            (Self::I16(tx), ColumnValue::I16(value)) => tx
-                .send(value)
-                .map_err(|e| LadduDataError::Sink(e.to_string())),
-            (Self::U16(tx), ColumnValue::U16(value)) => tx
-                .send(value)
-                .map_err(|e| LadduDataError::Sink(e.to_string())),
-            (Self::I32(tx), ColumnValue::I32(value)) => tx
-                .send(value)
-                .map_err(|e| LadduDataError::Sink(e.to_string())),
-            (Self::U32(tx), ColumnValue::U32(value)) => tx
-                .send(value)
-                .map_err(|e| LadduDataError::Sink(e.to_string())),
-            (Self::I64(tx), ColumnValue::I64(value)) => tx
-                .send(value)
-                .map_err(|e| LadduDataError::Sink(e.to_string())),
-            (Self::U64(tx), ColumnValue::U64(value)) => tx
-                .send(value)
-                .map_err(|e| LadduDataError::Sink(e.to_string())),
-            _ => Err(LadduDataError::Sink("integer column dtype mismatch".into())),
-        }
-    }
-}
-
-enum RootColumnReceiver {
-    F64(Name, Receiver<f64>),
-    F32(Name, Receiver<f32>),
-    I8(Name, Receiver<i8>),
-    U8(Name, Receiver<u8>),
-    I16(Name, Receiver<i16>),
-    U16(Name, Receiver<u16>),
-    I32(Name, Receiver<i32>),
-    U32(Name, Receiver<u32>),
-    I64(Name, Receiver<i64>),
-    U64(Name, Receiver<u64>),
-}
-
-fn root_channels(
-    columns: &[Name],
-    schema: &Schema,
-    precision: Precision,
-) -> (Vec<RootColumnSender>, Vec<RootColumnReceiver>) {
-    let mut senders = Vec::with_capacity(columns.len());
-    let mut receivers = Vec::with_capacity(columns.len());
-    for name in columns {
-        match schema.column_index(name).map(|i| schema.columns()[i].1) {
-            Some(ColumnDType::I8) => {
-                let (tx, rx) = mpsc::channel();
-                senders.push(RootColumnSender::I8(tx));
-                receivers.push(RootColumnReceiver::I8(name.clone(), rx));
-            }
-            Some(ColumnDType::U8) => {
-                let (tx, rx) = mpsc::channel();
-                senders.push(RootColumnSender::U8(tx));
-                receivers.push(RootColumnReceiver::U8(name.clone(), rx));
-            }
-            Some(ColumnDType::I16) => {
-                let (tx, rx) = mpsc::channel();
-                senders.push(RootColumnSender::I16(tx));
-                receivers.push(RootColumnReceiver::I16(name.clone(), rx));
-            }
-            Some(ColumnDType::U16) => {
-                let (tx, rx) = mpsc::channel();
-                senders.push(RootColumnSender::U16(tx));
-                receivers.push(RootColumnReceiver::U16(name.clone(), rx));
-            }
-            Some(ColumnDType::I32) => {
-                let (tx, rx) = mpsc::channel();
-                senders.push(RootColumnSender::I32(tx));
-                receivers.push(RootColumnReceiver::I32(name.clone(), rx));
-            }
-            Some(ColumnDType::U32) => {
-                let (tx, rx) = mpsc::channel();
-                senders.push(RootColumnSender::U32(tx));
-                receivers.push(RootColumnReceiver::U32(name.clone(), rx));
-            }
-            Some(ColumnDType::I64) => {
-                let (tx, rx) = mpsc::channel();
-                senders.push(RootColumnSender::I64(tx));
-                receivers.push(RootColumnReceiver::I64(name.clone(), rx));
-            }
-            Some(ColumnDType::U64) => {
-                let (tx, rx) = mpsc::channel();
-                senders.push(RootColumnSender::U64(tx));
-                receivers.push(RootColumnReceiver::U64(name.clone(), rx));
-            }
-            None => match precision {
-                Precision::F64 => {
-                    let (tx, rx) = mpsc::channel();
-                    senders.push(RootColumnSender::F64(tx));
-                    receivers.push(RootColumnReceiver::F64(name.clone(), rx));
-                }
-                Precision::F32 => {
-                    let (tx, rx) = mpsc::channel();
-                    senders.push(RootColumnSender::F32(tx));
-                    receivers.push(RootColumnReceiver::F32(name.clone(), rx));
-                }
-            },
-        }
-    }
-    (senders, receivers)
-}
-
-fn write_root_tree(
-    path: PathBuf,
-    tree_name: Name,
-    receivers: Vec<RootColumnReceiver>,
-) -> LadduDataResult<()> {
-    let resource = format!("{}::{tree_name}", path.display());
-    let mut file = RootFile::create(&path)
-        .map_err(|error| sink_error("create ROOT file", path.display(), error))?;
-    let mut tree = WriterTree::new(tree_name.as_ref());
-
-    for receiver in receivers {
-        match receiver {
-            RootColumnReceiver::F64(name, rx) => tree.new_branch(name.as_ref(), rx.into_iter()),
-            RootColumnReceiver::F32(name, rx) => tree.new_branch(name.as_ref(), rx.into_iter()),
-            RootColumnReceiver::I8(name, rx) => tree.new_branch(name.as_ref(), rx.into_iter()),
-            RootColumnReceiver::U8(name, rx) => tree.new_branch(name.as_ref(), rx.into_iter()),
-            RootColumnReceiver::I16(name, rx) => tree.new_branch(name.as_ref(), rx.into_iter()),
-            RootColumnReceiver::U16(name, rx) => tree.new_branch(name.as_ref(), rx.into_iter()),
-            RootColumnReceiver::I32(name, rx) => tree.new_branch(name.as_ref(), rx.into_iter()),
-            RootColumnReceiver::U32(name, rx) => tree.new_branch(name.as_ref(), rx.into_iter()),
-            RootColumnReceiver::I64(name, rx) => tree.new_branch(name.as_ref(), rx.into_iter()),
-            RootColumnReceiver::U64(name, rx) => tree.new_branch(name.as_ref(), rx.into_iter()),
-        }
-    }
-
-    tree.write(&mut file)
-        .map_err(|error| sink_error("write ROOT tree", &resource, error))?;
-    file.close()
-        .map_err(|error| sink_error("close ROOT file", &resource, error))?;
-
-    Ok(())
-}
-
-struct RootIntegerIter<'a> {
-    name: Name,
-    iter: Box<dyn Iterator<Item = ColumnValue> + 'a>,
-}
-impl RootIntegerIter<'_> {
-    fn next_value(&mut self) -> LadduDataResult<ColumnValue> {
-        self.iter.next().ok_or_else(|| {
-            source_error(
-                "read ROOT integer branch",
-                &self.name,
-                "ROOT branch ended early",
-            )
-        })
-    }
-}
-fn open_integer_reader<'a>(
-    tree: &'a ReaderTree,
-    name: &str,
-    dtype: ColumnDType,
-) -> LadduDataResult<RootIntegerIter<'a>> {
-    let branch =
-        find_branch(tree, name).ok_or_else(|| LadduDataError::MissingColumn(Name::from(name)))?;
-    if root_column_type(branch) != ColumnType::Integer(dtype) {
-        return Err(source_error(
-            "open ROOT integer branch",
-            name,
-            "dtype mismatch",
-        ));
-    }
-    let iter: Box<dyn Iterator<Item = ColumnValue> + 'a> = match dtype {
-        ColumnDType::I8 => Box::new(
-            branch
-                .as_iter::<i8>()
-                .map_err(|e| source_error("open ROOT integer branch", name, e))?
-                .map(ColumnValue::I8),
-        ),
-        ColumnDType::U8 => Box::new(
-            branch
-                .as_iter::<u8>()
-                .map_err(|e| source_error("open ROOT integer branch", name, e))?
-                .map(ColumnValue::U8),
-        ),
-        ColumnDType::I16 => Box::new(
-            branch
-                .as_iter::<i16>()
-                .map_err(|e| source_error("open ROOT integer branch", name, e))?
-                .map(ColumnValue::I16),
-        ),
-        ColumnDType::U16 => Box::new(
-            branch
-                .as_iter::<u16>()
-                .map_err(|e| source_error("open ROOT integer branch", name, e))?
-                .map(ColumnValue::U16),
-        ),
-        ColumnDType::I32 => Box::new(
-            branch
-                .as_iter::<i32>()
-                .map_err(|e| source_error("open ROOT integer branch", name, e))?
-                .map(ColumnValue::I32),
-        ),
-        ColumnDType::U32 => Box::new(
-            branch
-                .as_iter::<u32>()
-                .map_err(|e| source_error("open ROOT integer branch", name, e))?
-                .map(ColumnValue::U32),
-        ),
-        ColumnDType::I64 => Box::new(
-            branch
-                .as_iter::<i64>()
-                .map_err(|e| source_error("open ROOT integer branch", name, e))?
-                .map(ColumnValue::I64),
-        ),
-        ColumnDType::U64 => Box::new(
-            branch
-                .as_iter::<u64>()
-                .map_err(|e| source_error("open ROOT integer branch", name, e))?
-                .map(ColumnValue::U64),
-        ),
-    };
-    Ok(RootIntegerIter {
-        name: Name::from(name),
-        iter,
-    })
 }
 
 #[cfg(test)]
@@ -1527,12 +1107,45 @@ mod tests {
     }
 
     #[test]
-    fn negative_root_entry_count_error_includes_operation_and_resource() {
-        let error =
-            usize_from_i64(-1, "negative TTree entry count", "events.root::events").unwrap_err();
-        let message = error.to_string();
-        assert!(message.contains("read ROOT entry count `events.root::events`"));
-        assert!(message.contains("negative TTree entry count"));
+    fn root_fragment_range_starts_inside_a_basket_and_stops_at_the_requested_entry() {
+        let path = temp_path("root");
+        let batch = batch();
+        let mut sink = RootSink::builder(&path).build();
+        sink.begin(Arc::clone(batch.schema()), WritePlan::default())
+            .unwrap();
+        sink.write_batch(&batch).unwrap();
+        sink.write_batch(&batch).unwrap();
+        sink.finish().unwrap();
+
+        let source = RootSource::builder(path.to_str().unwrap()).build().unwrap();
+        let fragment = &source.fragments().unwrap()[0];
+        let chunks = source
+            .read_fragment_range(&fragment.key, 2, 5, Some(3))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(
+            chunks.iter().map(EventBatch::len).collect::<Vec<_>>(),
+            [3, 2]
+        );
+        let read = EventBatch::concat(&chunks).unwrap();
+        assert_eq!(read.scalar_column(0), &[102., 103., 100., 101., 102.]);
+        assert_eq!(read.weights_column().unwrap(), &[12., 13., 10., 11., 12.]);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn root_sink_abort_does_not_replace_existing_output() {
+        let path = temp_path("root");
+        std::fs::write(&path, b"original").unwrap();
+        let mut sink = RootSink::create(&path);
+        let batch = batch();
+        sink.begin(batch.schema().clone(), WritePlan::default())
+            .unwrap();
+        sink.write_batch(&batch).unwrap();
+        sink.abort().unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"original");
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]
