@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.35.2](https://github.com/denehoffman/laddu/compare/v0.35.1...v0.35.2) (2026-12-17)
+
+
+### Bug Fixes
+
+* **ci:** Build Linux ARM64 wheels on native runners ([41571bb](https://github.com/denehoffman/laddu/commit/41571bb6238a035934ac3bbe112c4e2d1825fe3d))
+
 ## [0.35.1](https://github.com/denehoffman/laddu/compare/v0.35.0...v0.35.1) (2026-12-17)
 
 
