@@ -13,7 +13,7 @@ mpi = ["laddu-mpi==0.35.2"] # x-release-please-version
 
 [dependency-groups]
 dev = [
-  "docutils>=0.20,<0.22",
+  "docutils>=0.20,<0.24",
   "matplotlib>=3.10",
   "maturin>=1.16,<2",
   "mpi4py>=4",
